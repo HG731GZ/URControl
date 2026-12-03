@@ -87,6 +87,7 @@ class TuningReportWorker(QtCore.QThread):
             record_type="single_axis_impedance_tuning",
             run_id=self.run_id,
             axis=self.axis + 1,
+            parameters=metadata["parameters"],
             completed=complete,
             reference_error=error_metrics(errors),
             generated_target_error=error_metrics(source_errors),

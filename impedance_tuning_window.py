@@ -22,6 +22,8 @@ class ImpedanceTuningWindow(QtWidgets.QDialog):
         ("dampingSpin", "JOINT_D", 1.0),
         ("torqueSpin", "TAU_MAX_NM", 1.0),
         ("slewSpin", "TAU_RATE_MAX_NM_S", 1.0),
+        ("viscousScaleSpin", "VISCOUS_SCALE", 1.0),
+        ("coulombScaleSpin", "COULOMB_SCALE", 1.0),
         ("referenceSpeedSpin", "REF_MAX_QD_RAD_S", 180 / math.pi),
         ("teleopOmegaSpin", "TELEOP_REF_OMEGA_RAD_S", 1.0),
         ("followSpeedSpin", "TELEOP_FOLLOW_V_RAD_S", 180 / math.pi),
@@ -173,9 +175,9 @@ class ImpedanceTuningWindow(QtWidgets.QDialog):
             del blocker
         self._update_speed_limit()
         self.ui.guardLabel.setText(
-            "摩擦补偿为 0；跟踪误差不触发停止。\n"
+            "跟踪误差不触发停止。\n"
             f"实际速度守卫 {math.degrees(self.config['ACTUAL_MAX_QD_RAD_S'][self.axis]):.2f}°/s；"
-            "力矩幅值与变化率限制有效。"
+            "指令力矩幅值与变化率限制有效。"
         )
 
     def _update_speed_limit(self):
@@ -392,11 +394,15 @@ class ImpedanceTuningWindow(QtWidgets.QDialog):
             report = result["report"]
             self._draw(result["rows"], "本轮日志曲线（按采纳身份对齐生成目标）")
             metrics = report["reference_error"]
+            cfg = report["parameters"]
             lines = [
                 f"{'完整执行' if report['completed'] else '提前结束，仅统计已执行部分'} · "
                 f"{metrics['sample_count']} 个同周期样本（°）",
                 f"生效参考−实际：均方根 {metrics['rmse_deg']:.4f}°；"
                 f"最大绝对误差 {metrics['max_abs_deg']:.4f}°；末次误差 {metrics['last_error_deg']:.4f}°。",
+                f"本轮 J{self.axis+1}：K={cfg['JOINT_K'][self.axis]:g}，D={cfg['JOINT_D'][self.axis]:g}；"
+                f"UR 黏性补偿 {cfg['VISCOUS_SCALE'][self.axis]:g}，"
+                f"库仑补偿 {cfg['COULOMB_SCALE'][self.axis]:g}（比例）。",
             ]
             source = report["generated_target_error"]
             if source:

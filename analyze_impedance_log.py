@@ -366,11 +366,13 @@ def analyze(directory, output=None):
     axs[-1].set_xlabel(time_label)
     for ax in axs:
         ax.grid(alpha=0.2)
+    cfg = metadata["parameters"]
     fig.suptitle(
         f"J{j+1} | "
         + title
         + "\n"
-        + f'Friction scales = 0 | Max loop interval {sampled["robot_max_interval_s"]*1000:.3f} ms'
+        + f'UR friction: viscous={cfg["VISCOUS_SCALE"][j]:g}, Coulomb={cfg["COULOMB_SCALE"][j]:g}'
+        + f' | Max loop interval {sampled["robot_max_interval_s"]*1000:.3f} ms'
     )
     fig.tight_layout(rect=(0, 0, 1, 0.93))
     fig.savefig(output / "tracking.png", bbox_inches="tight")

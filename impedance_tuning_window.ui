@@ -299,10 +299,10 @@
             </property>
            </widget>
           </item>
-          <item row="6" column="0" colspan="4">
+          <item row="8" column="0" colspan="4">
            <widget class="QLabel" name="guardLabel">
             <property name="text">
-             <string>摩擦补偿固定为 0；跟踪误差用于阻抗计算和记录，速度守卫及力矩限幅保持有效。</string>
+             <string>跟踪误差用于阻抗计算和记录；实际速度守卫、指令力矩幅值及变化率限制保持有效。</string>
             </property>
             <property name="wordWrap">
              <bool>true</bool>
@@ -381,6 +381,40 @@
             <property name="decimals"><number>6</number></property>
             <property name="minimum"><double>0.000001</double></property>
             <property name="maximum"><double>60.0</double></property>
+           </widget>
+          </item>
+          <item row="6" column="0">
+           <widget class="QLabel" name="viscousScaleLabel">
+            <property name="text"><string>UR 黏性摩擦补偿比例</string></property>
+           </widget>
+          </item>
+          <item row="6" column="1">
+           <widget class="QDoubleSpinBox" name="viscousScaleSpin">
+            <property name="toolTip"><string>当前关节的 UR 内置黏性摩擦补偿比例；0 关闭，1 全量，与阻尼 D 分别设置。</string></property>
+            <property name="decimals"><number>3</number></property>
+            <property name="minimum"><double>0.0</double></property>
+            <property name="maximum"><double>1.0</double></property>
+            <property name="singleStep"><double>0.05</double></property>
+           </widget>
+          </item>
+          <item row="6" column="2">
+           <widget class="QLabel" name="coulombScaleLabel">
+            <property name="text"><string>UR 库仑摩擦补偿比例</string></property>
+           </widget>
+          </item>
+          <item row="6" column="3">
+           <widget class="QDoubleSpinBox" name="coulombScaleSpin">
+            <property name="toolTip"><string>当前关节的 UR 内置库仑摩擦补偿比例；0 关闭，1 全量；运行及停止确认期间不可修改。</string></property>
+            <property name="decimals"><number>3</number></property>
+            <property name="minimum"><double>0.0</double></property>
+            <property name="maximum"><double>1.0</double></property>
+            <property name="singleStep"><double>0.05</double></property>
+           </widget>
+          </item>
+          <item row="7" column="0" colspan="4">
+           <widget class="QLabel" name="frictionHintLabel">
+            <property name="text"><string>UR 内置补偿：0 关闭，1 全量；各轴独立，运行时冻结。指令力矩限幅不包含 UR 内部的重力及摩擦补偿。</string></property>
+            <property name="wordWrap"><bool>true</bool></property>
            </widget>
           </item>
          </layout>

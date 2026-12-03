@@ -146,6 +146,7 @@ def analyze(directory, axis=0, plot=True):
             ax.grid(alpha=0.2)
         cfg = metadata["parameters"]
         fig.suptitle(f'J{axis + 1} {metadata["source"]} | K={cfg["JOINT_K"][axis]:g}, D={cfg["JOINT_D"][axis]:g}\n'
+                     f'UR friction: viscous={cfg["VISCOUS_SCALE"][axis]:g}, Coulomb={cfg["COULOMB_SCALE"][axis]:g}\n'
                      f'Tail error={report["tail_mean_error_rad"]:.5f} rad | Peak speed={report["peak_speed_rad_s"][axis]:.3f} rad/s')
         fig.savefig(directory / "response.png", dpi=160)
         plt.close(fig)

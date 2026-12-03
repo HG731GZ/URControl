@@ -55,6 +55,10 @@ def main():
     parser.add_argument("--d", type=float, required=True)
     parser.add_argument("--torque", type=float, default=18.0)
     parser.add_argument("--slew", type=float, default=150.0)
+    parser.add_argument("--viscous-scale", type=float,
+                        help="目标轴的 UR 黏性摩擦补偿比例，范围 0～1；未指定时沿用当前默认参数")
+    parser.add_argument("--coulomb-scale", type=float,
+                        help="目标轴的 UR 库仑摩擦补偿比例，范围 0～1；未指定时沿用当前默认参数")
     parser.add_argument("--log-directory", type=Path, required=True)
     parser.add_argument("--axis", type=int, choices=(1, 2, 3, 4, 5, 6), default=1)
     parser.add_argument("--workspace-radius", type=float, default=0.2)
@@ -87,6 +91,10 @@ def main():
         raise ValueError("当前位置没有足够的目标轴工作区余量")
     cfg["JOINT_K"][axis], cfg["JOINT_D"][axis] = args.k, args.d
     cfg["TAU_MAX_NM"][axis], cfg["TAU_RATE_MAX_NM_S"][axis] = args.torque, args.slew
+    if args.viscous_scale is not None:
+        cfg["VISCOUS_SCALE"][axis] = args.viscous_scale
+    if args.coulomb_scale is not None:
+        cfg["COULOMB_SCALE"][axis] = args.coulomb_scale
     cfg["ENVELOPE_RAD"] = [0.02] * 6
     cfg["ENVELOPE_RAD"][axis] = remaining
     cfg["ACTUAL_MAX_QD_RAD_S"] = [0.08] * 6
@@ -126,6 +134,8 @@ def main():
         signal.signal(sig, lambda signum, frame: backend.request_stop("人工中止"))
     print(json.dumps({"开始单轮": args.mode, "目标轴": args.axis, "起点": q[axis],
                       "终点": reference.rows[-1][axis], "K": args.k, "D": args.d,
+                      "UR黏性补偿比例": cfg["VISCOUS_SCALE"][axis],
+                      "UR库仑补偿比例": cfg["COULOMB_SCALE"][axis],
                       "实际速度守卫": cfg["ACTUAL_MAX_QD_RAD_S"][axis],
                       "本轮包络": remaining}, ensure_ascii=False), flush=True)
     backend.start()

@@ -86,7 +86,7 @@ class Ui_ImpedanceWindow(object):
     def retranslateUi(self, ImpedanceWindow):
         _translate = QtCore.QCoreApplication.translate
         ImpedanceWindow.setWindowTitle(_translate("ImpedanceWindow", "关节阻抗 · 文件轨迹"))
-        self.statusLabel.setText(_translate("ImpedanceWindow", "未运行；摩擦补偿固定为 0，全部六轴参与保持"))
+        self.statusLabel.setText(_translate("ImpedanceWindow", "未运行；UR 摩擦补偿按各轴已应用参数执行，全部六轴参与保持"))
         self.parameterLabel.setText(_translate("ImpedanceWindow", "参数：已应用版本 1"))
         self.rateLabel.setText(_translate("ImpedanceWindow", "轨迹播放采样率（行/秒）"))
         self.axisLabel.setText(_translate("ImpedanceWindow", "观测轴"))

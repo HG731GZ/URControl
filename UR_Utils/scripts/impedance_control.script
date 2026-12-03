@@ -22,6 +22,8 @@ def joint_impedance():
   local amax = {{AMAX}}
   local taumax = {{TAU_MAX_NM}}
   local trate = {{TAU_RATE_MAX_NM_S}}
+  local viscous_scale = {{VISCOUS_SCALE}}
+  local coulomb_scale = {{COULOMB_SCALE}}
   local qlimit = {{JOINT_POSITION_LIMIT_RAD}}
   local envelope = {{ENVELOPE_RAD}}
   local speedguard = {{ACTUAL_MAX_QD_RAD_S}}
@@ -340,7 +342,8 @@ def joint_impedance():
     elif phase == 1:
       sync()
     else:
-      direct_torque(tau, viscous_scale=[0,0,0,0,0,0], coulomb_scale=[0,0,0,0,0,0])
+      # UR 内部补偿按本轮冻结比例执行，不计入 tau 的幅值及变化率限制。
+      direct_torque(tau, viscous_scale=viscous_scale, coulomb_scale=coulomb_scale)
     end
   end
   stopj({{STOP_ACCEL_RAD_S2}})

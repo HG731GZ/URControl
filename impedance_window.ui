@@ -17,7 +17,7 @@
    <item>
     <widget class="QLabel" name="statusLabel">
      <property name="text">
-      <string>未运行；摩擦补偿固定为 0，全部六轴参与保持</string>
+      <string>未运行；UR 摩擦补偿按各轴已应用参数执行，全部六轴参与保持</string>
      </property>
      <property name="wordWrap">
       <bool>true</bool>

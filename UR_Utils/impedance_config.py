@@ -1,4 +1,4 @@
-"""六关节 K/D 阻抗的 SI 参数契约；实机调参基础上的当前默认值。"""
+"""六关节 K/D 阻抗的 SI 参数契约；2026-12-03 急停超调实机调参默认值。"""
 
 from copy import deepcopy
 import math
@@ -12,22 +12,22 @@ POSITION_VELOCITY = "critically_damped_position_velocity"
 PRESET_VERSION = 4
 
 DEFAULTS = {
-    "JOINT_K": [2400.0, 3200, 2600, 1000, 800, 1000],
-    "JOINT_D": [150.0, 240, 180, 60, 40, 40],
-    "TAU_MAX_NM": [24.0, 24, 18, 6, 6, 6],
-    "TAU_RATE_MAX_NM_S": [300.0, 300, 200, 200, 200, 200],
-    "REF_MAX_QD_RAD_S": [0.8235294117647058, 0.7058823529411765, 0.7058823529411765, 1.0, 1.0, 1.0],
+    "JOINT_K": [1200.0, 1200, 1200, 600, 600, 600],
+    "JOINT_D": [120.0, 150, 80, 30, 30, 30],
+    "TAU_MAX_NM": [24.0, 32, 24, 12, 12, 12],
+    "TAU_RATE_MAX_NM_S": [900.0, 1200, 900, 300, 300, 300],
+    "REF_MAX_QD_RAD_S": [0.8235294117647058, 0.8235294187633195, 0.8235294187633195, 1.0, 1.0, 1.0],
     "TELEOP_REF_OMEGA_RAD_S": [40.0] * 6,
     "TELEOP_REF_MODE": POSITION_FOLLOW,
     "TELEOP_FOLLOW_V_RAD_S": [0.8235294117647058] * 3 + [1.0] * 3,
     "TELEOP_FOLLOW_A_RAD_S2": [30, 30, 30, 60, 60, 60],
-    "TELEOP_FOLLOW_T_S": [0.05, 0.12, 0.12, 0.05, 0.05, 0.05],
+    "TELEOP_FOLLOW_T_S": [0.08, 0.10, 0.08, 0.05, 0.05, 0.05],
     "REF_MAX_QDD_RAD_S2": [30.0, 30.0, 30.0, 60.0, 60.0, 60.0],
     "JOINT_POSITION_LIMIT_RAD": [6.283185307179586, 6.283185307179586, 6.283185307179586, 6.283185307179586, 6.283185307179586, 6.283185307179586],
     "ENVELOPE_RAD": [0.22, 0.22, 0.22, 0.22, 0.22, 0.22],
     "ACTUAL_MAX_QD_RAD_S": [1.2, 1.2, 1.2, 1.2, 1.2, 1.2],
-    "VISCOUS_SCALE": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
-    "COULOMB_SCALE": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    "VISCOUS_SCALE": [1.0] * 6,
+    "COULOMB_SCALE": [0.8, 0.8, 0.8, 1.0, 1.0, 1.0],
     "SOURCE_TIMEOUT_S": 0.25,
     "HEARTBEAT_TIMEOUT_S": 0.2,
     "FEEDBACK_TIMEOUT_S": 0.25,
@@ -73,8 +73,8 @@ def validate(config=None, *, reference_source=None):
                 raise ValueError(f"{key} 必须是六个有限数")
             cfg[key] = [float(x) for x in value]
             if key in ("VISCOUS_SCALE", "COULOMB_SCALE"):
-                if any(value):
-                    raise ValueError("当前阻抗控制要求全部摩擦补偿为 0")
+                if any(not 0 <= x <= 1 for x in cfg[key]):
+                    raise ValueError(f"{key} 摩擦补偿比例必须在 0～1 范围内")
             elif key != "EXPECTED_TCP_OFFSET" and any(x <= 0 for x in value):
                 raise ValueError(f"{key} 必须为正")
         else:
