@@ -2,7 +2,7 @@ import os
 import sys
 import time
 import threading
-from copy import deepcopy
+from network.NetWorkSet import is_valid_ipv4
 
 import numpy as np
 from rtde.rtde import RTDEException
@@ -11,23 +11,18 @@ from PyQt5.QtCore import Qt
 from PyQt5.QtGui import QImage, QPixmap
 from PyQt5.QtWidgets import QApplication, QMainWindow
 
-import udp_settings
-from DataCollector import DataCollector
-from GripperController import GripperController, GRIPPER_SPEED_DEFAULT, GRIPPER_FORCE_DEFAULT
-from HighPreciseTimer import run_periodic
-from RealSenseCamera import Camera, CameraError
-from window_display import WindowDisplayController, configure_high_dpi
-from ui_classic_window import Ui_MainWindow
-from admittance_window import AdmittanceWindow, OPERATOR_EVENTS
-from impedance_lifecycle import ImpedanceIntegration
-from admittance_lifecycle import AdmittanceLifecycleWorker, AdmittanceLogFinishWorker
-from admittance_logger import AdmittanceLogger
-from robot_telemetry import RobotTelemetryRecorder
+from network import udp_settings
+from recording.DataCollector import DataCollector
+from devices.GripperController import GripperController, GRIPPER_SPEED_DEFAULT, GRIPPER_FORCE_DEFAULT
+from utils.HighPreciseTimer import run_periodic
+from devices.RealSenseCamera import Camera, CameraError
+from ui.window_display import WindowDisplayController, configure_high_dpi
+from ui.ui_classic_window import Ui_MainWindow
+from ui.impedance_lifecycle import ImpedanceIntegration
+from recording.robot_telemetry import RobotTelemetryRecorder
 from UR_Utils.URDashboardClient import URDashboardClient
 from UR_Utils.URRealtimeMonitor import URRealtimeMonitor
 from UR_Utils.URRTDEController import URRTDEController
-from UR_Utils import admittance_config
-from UR_Utils.URAdmittanceController import PHASE_NAMES, EXIT_REASONS, idle_admittance_status
 from UR_Utils.URRTDETorqueClient import URRTDETorqueClient
 from UR_Utils.URCompensatedTorqueReader import URCompensatedTorqueReader
 from UR_Utils.URTcpClient import URTcpError
@@ -46,34 +41,20 @@ UDP_LOCAL_PORT = udp_settings.LOCAL_PORT
 UDP_REMOTE_PORT = udp_settings.REMOTE_PORT
 UDP_REMOTE_IP = udp_settings.REMOTE_IP
 UDP_FEEDBACK_HZ = udp_settings.FEEDBACK_HZ  # 从端发往主端的状态反馈频率，单位 Hz。
-UDP_COMMAND_TIMEOUT_S = admittance_config.MASTER_FRAME_TIMEOUT_S
+UDP_COMMAND_TIMEOUT_S = udp_settings.COMMAND_TIMEOUT_S
+STATIONARY_MAX_QD_RAD_S = 0.01
 ROBOT_STATE_TIMEOUT_S = 0.5
 ROBOT_MODE_RUNNING = 7
 UR_HOME_RAD = [-np.pi / 2, -np.pi / 2, -np.pi / 2, -np.pi / 2, np.pi / 2, 0]
 UR_RTDE_FREQ_HZ = 500
 # 主窗口勾选“力矩”后的显示来源；修改后重启程序生效。
 # True：raw（actual_current_as_torque）；False：UR 内部补偿力矩（get_joint_torques）。
-# 补偿值尚未减去导纳启动偏置，也未经过滤波或死区；本开关只影响显示。
+# 补偿值未经过滤波或死区；本开关只影响显示。
 SHOW_RAW_JOINT_TORQUES = False
 UR_485_PORT = 54321
 DATA_COLLECT_FREQ = 20.0
 DATA_DIRECTORY = 'data'
 SESSION_NAME_FORMAT = 'URCollect_%Y%m%d_%H%M%S'
-ADMITTANCE_SOURCE_CODES = {1: 'teleop', 2: 'free', 3: 'fixed'}
-ADMITTANCE_RECORD_VERSION = 3
-ADMITTANCE_HOST_TIMING_FIELDS = (
-    'state_receive_count', 'state_received_monotonic', 'reference_send_count',
-    'last_reference_sent_monotonic', 'heartbeat_send_count', 'last_heartbeat_sent_monotonic',
-    'heartbeat_send_interval_s', 'heartbeat_send_max_interval_s',
-    'heartbeat_send_lateness_s', 'heartbeat_send_max_lateness_s', 'heartbeat_deadline_miss_count',
-    'processing_duration_s', 'processing_max_duration_s',
-    'rtde_processing_duration_s', 'primary_processing_duration_s',
-    'wake_lateness_s', 'wake_max_lateness_s',
-    'rtde_buffered_bytes', 'rtde_buffered_max_bytes',
-    'state_timestamp_interval_s', 'state_host_interval_s',
-    'state_progress_lag_s', 'state_progress_max_lag_s', 'state_last_progress_monotonic_s',
-)
-ADMITTANCE_ROBOT_HEARTBEAT_FIELDS = ('heartbeat_echo', 'heartbeat_age_us', 'heartbeat_max_interval_us')
 
 
 class MainWindow(ImpedanceIntegration, QMainWindow):
@@ -102,41 +83,15 @@ class MainWindow(ImpedanceIntegration, QMainWindow):
         self.robot_state = None
         self.robot_ready = False
         self.control_source = 'idle'
-        self.admittance_mode = 'off'
-        self._admittance_reference_source = None
-        self._admittance_message = '未开启'
-        self._admittance_runs = []
-        self._admittance_run = None
-        self.admittance_window = None
-        self._admittance_worker = None
-        self._admittance_worker_result = None
-        self._admittance_stop_event = None
-        self._admittance_stop_pending = False
-        self._admittance_after_stop = None
-        self._admittance_handoff_complete = False
-        self._admittance_parameters = None
-        self._last_admittance_status = None
-        self._last_admittance_run_id = None
-        # 日常持续运行默认不写高频调试日志，可在主窗口或导纳窗口显式开启。
-        self._admittance_logging_enabled = False
-        self._admittance_logger = None
-        self._admittance_log_finish_workers = []
-        self._admittance_reported_log_error = None
         self._telemetry_recorder = None
         self._telemetry_finish_reported = False
-        self._last_collected_admittance_time = None
-        self._last_collected_submitted_seq = None
-        self._last_collected_master_count = None
         self._control_stop_failed = False
-        self._udp_synced = False
         self._udp_sync_pending = False
-        self._udp_sync_parameters = None
         self._move_target = None
         self._jog_velocity = None
         self._jog_mode = None
         self._last_collected_udp_time = None
         self._last_collected_robot_time = None
-        self._ui_timing = {}
         self.init_impedance()
         self.initialize_devices()
         self.initialize_collector()
@@ -168,55 +123,13 @@ class MainWindow(ImpedanceIntegration, QMainWindow):
         self.collector = DataCollector(
             base_dir=DATA_DIRECTORY, session_name=time.strftime(SESSION_NAME_FORMAT),
             write_mode='realtime', async_write=True,
-            extra_metadata={
-                'admittance_parameters': admittance_config.snapshot(),
-                'collection_hz': DATA_COLLECT_FREQ,
-                'admittance_record_version': ADMITTANCE_RECORD_VERSION,
-                'admittance_source_codes': ADMITTANCE_SOURCE_CODES,
-                'master_not_applicable': '定点柔顺期间不写入主端目标组，code 2 仅供识别历史 free 记录',
-                'admittance_phase_codes': PHASE_NAMES,
-                'admittance_exit_codes': EXIT_REASONS,
-                'admittance_runs': [],
-            })
+            extra_metadata={'collection_hz': DATA_COLLECT_FREQ})
         for name, columns, units in (
             ('UR_TCP_POSE', ['x', 'y', 'z', 'rx', 'ry', 'rz'], ['m'] * 3 + ['rad'] * 3),
             ('UR_JOINT', [f'q{i}' for i in range(1, 7)], ['rad'] * 6),
             ('MASTER_GRIPPER', ['position'], ['0..1=无量纲开度；>1=设备原始位置']),
             ('UR_GRIPPER', ['open', 'current'], ['无量纲开度，0..1', '设备原始电流单位']),
             ('MASTER_JOINT', [f'q{i}' for i in range(1, 7)], ['rad'] * 6),
-            ('ADMITTANCE_STATE', ['run', 'reference_source', 'space', 'phase', 'exit_reason',
-                                  'source_seq', 'adopted_source_seq', 'cycle', 'robot_time'],
-             ['编号', '1=teleop;2=free(历史);3=fixed', '1=joint;2=cartesian', '阶段编号', '退出原因编号',
-              '帧序号;NaN=不适用', '帧序号;NaN=不适用', '周期', 's']),
-            ('ADMITTANCE_PAGE_IDENTITY', ['run', 'robot_run', 'page_type', 'page_seq',
-                                          'model_sample_seq', 'snapshot_time_s', 'received_monotonic_s'],
-             ['编号', '机器人本轮身份', '1=anchor;2=load;3=execution;4=timing', '冻结页序号',
-              '模型采样编号', 's；脚本冻结时刻', 's；主机接收时刻']),
-            ('ADMITTANCE_Q_CMD', [f'q{i}' for i in range(1, 7)], ['rad'] * 6),
-            ('ADMITTANCE_Q_ACTUAL', [f'q{i}' for i in range(1, 7)], ['rad'] * 6),
-            ('ADMITTANCE_QD_ACTUAL', [f'qd{i}' for i in range(1, 7)], ['rad/s'] * 6),
-            ('ADMITTANCE_Q_MASTER', [f'q{i}' for i in range(1, 7)], ['rad'] * 6),
-            ('ADMITTANCE_Q_SUBMITTED', [f'q{i}' for i in range(1, 7)], ['rad'] * 6),
-            ('ADMITTANCE_SUBMISSION', ['run', 'source_seq', 'observed_monotonic'],
-             ['编号', '本机有效接收计数', 's；主机观察时刻']),
-            ('ADMITTANCE_MASTER_RECEIVED', ['run', 'frame_count', 'received_monotonic',
-                                          'mode'] + [f'q{i}' for i in range(1, 7)] +
-                                         ['gripper', 'gripper_raw2', 'gripper_raw3'],
-             ['编号', '本机有效接收计数', 's', '模式编号'] + ['rad；非关节跟踪时NaN'] * 6 +
-             ['协议开度或原始位置', '附加原始量', '附加原始量']),
-            ('ADMITTANCE_HOST_TIMING', list(ADMITTANCE_HOST_TIMING_FIELDS),
-             ['计数', 's', '计数', 's；未发送时NaN', '计数', 's；未发送时NaN',
-              's', 's', 's', 's', '累计错过心跳周期数', 's', 's', 's', 's',
-              's', 's', '字节', '字节', 's', 's', 's；相对推进差，非网络年龄',
-              's；相对推进差，非网络年龄', 's；主机单调时刻']),
-            ('ADMITTANCE_ROBOT_HEARTBEAT', list(ADMITTANCE_ROBOT_HEARTBEAT_FIELDS),
-             ['心跳回显计数', 'us', 'us']),
-            ('ADMITTANCE_Q_NOM', [f'q{i}' for i in range(1, 7)], ['rad'] * 6),
-            ('ADMITTANCE_Q_START', [f'q{i}' for i in range(1, 7)], ['rad'] * 6),
-            ('ADMITTANCE_JOINT_DRIVE', [f'tau{i}' for i in range(1, 7)], ['Nm'] * 6),
-            ('ADMITTANCE_CART_DRIVE', ['fx', 'fy', 'fz', 'tx', 'ty', 'tz'], ['N'] * 3 + ['Nm'] * 3),
-            ('ADMITTANCE_DELTA_Q', [f'dq{i}' for i in range(1, 7)], ['rad'] * 6),
-            ('ADMITTANCE_DELTA_X', ['dx', 'dy', 'dz', 'drx', 'dry', 'drz'], ['m'] * 3 + ['rad'] * 3),
         ):
             self.collector.register_numeric(name, columns, units=units)
         for index, camera in enumerate((self.camera_1, self.camera_2), 1):
@@ -233,38 +146,12 @@ class MainWindow(ImpedanceIntegration, QMainWindow):
             ('udp_control_timer', self.update_udp_control),
             ('camera_timer', self.update_cameras),
             ('collection_timer', self.collect_sample),
-            ('admittance_monitor_timer', self.refresh_admittance_window),
         ):
             timer = QtCore.QTimer(self)
             timer.setTimerType(Qt.PreciseTimer)
-            timer.timeout.connect(lambda n=name, cb=callback: self.run_timed_ui_callback(n, cb))
+            timer.timeout.connect(callback)
             setattr(self, name, timer)
 
-    def run_timed_ui_callback(self, name, callback):
-        """记录实际界面回调的墙钟和线程 CPU；不把事件循环等待算成回调计算。"""
-        if self._admittance_run is None:
-            callback()
-            return
-        started, cpu_started = time.monotonic(), time.thread_time()
-        try:
-            callback()
-        finally:
-            wall, cpu = time.monotonic() - started, time.thread_time() - cpu_started
-            previous = self._ui_timing.get(name)
-            self._ui_timing[name] = {
-                'count': 1 if previous is None else previous['count'] + 1,
-                'wall_s': wall, 'cpu_s': cpu,
-                'max_wall_s': wall if previous is None else max(previous['max_wall_s'], wall),
-                'max_cpu_s': cpu if previous is None else max(previous['max_cpu_s'], cpu),
-                'started_monotonic': started, 'ended_monotonic': started + wall,
-            }
-            if previous is None or wall > previous['max_wall_s']:
-                self._ui_timing[name].update(
-                    max_wall_cpu_s=cpu, max_wall_started_monotonic_s=started,
-                    max_wall_finished_monotonic_s=started + wall)
-            else:
-                self._ui_timing[name].update({key: previous[key] for key in (
-                    'max_wall_cpu_s', 'max_wall_started_monotonic_s', 'max_wall_finished_monotonic_s')})
 
     def initialize_visualizer(self):
         mjcf_path = os.path.join(os.path.dirname(__file__), 'UR_Utils/universal_robots_ur5e/ur5e.xml')
@@ -281,13 +168,12 @@ class MainWindow(ImpedanceIntegration, QMainWindow):
             ('URScriptMoveJ', self.on_move_joint), ('RTDEUDP', self.on_start_udp),
             ('StopRTDE', self.on_stop_control), ('HOME', self.on_home),
             ('UDPSync', self.on_sync_udp), ('Collect', self.on_collect),
-            ('Admittance', self.on_admittance), ('Impedance', self.on_impedance), ('TeleopImpedance', self.on_teleop_impedance), ('Telemetry', self.on_telemetry),
+            ('Impedance', self.on_impedance), ('TeleopImpedance', self.on_teleop_impedance), ('Telemetry', self.on_telemetry),
         ):
             getattr(self, f'pushButton_{name}').clicked.connect(callback)
         self.horizontalSlider_SpeedSlider.valueChanged.connect(self.on_speed_changed)
         self.checkBox_URSim.stateChanged.connect(self.on_simulator_changed)
         self.checkBox_FTSwitch.stateChanged.connect(self.update_torque_subscription)
-        self.checkBox_AdmittanceLogging.toggled.connect(self.on_admittance_logging_toggled)
         self.bind_jog_buttons()
         self.bind_joint_validation()
 
@@ -311,11 +197,11 @@ class MainWindow(ImpedanceIntegration, QMainWindow):
 
     def on_set_ip(self):
         robot_ip = self.lineEdit_IP.text().strip()
-        if not NetWorkSet.is_valid_ipv4(robot_ip):
+        if not is_valid_ipv4(robot_ip):
             self.append_message('请输入合法的 IP 地址')
             return
         if robot_ip != self.robot_ip:
-            if self.defer_until_admittance_stopped(self.on_set_ip):
+            if self.defer_until_impedance_stopped(self.on_set_ip):
                 return
             try:
                 self.disconnect_robot()
@@ -340,7 +226,7 @@ class MainWindow(ImpedanceIntegration, QMainWindow):
         if self.connected_ip is not None and self._robot_connection_error is None:
             self.on_disconnect_robot()
             return
-        if self.defer_until_admittance_stopped(self.on_connect_robot):
+        if self.defer_until_impedance_stopped(self.on_connect_robot):
             return
         self._connecting_robot = True
         self.update_connection_label()
@@ -362,7 +248,7 @@ class MainWindow(ImpedanceIntegration, QMainWindow):
 
     def on_disconnect_robot(self):
         """用户主动断开时先走现有运动停止确认，不把停止失败显示为连接失败。"""
-        if self.defer_until_admittance_stopped(self.on_disconnect_robot):
+        if self.defer_until_impedance_stopped(self.on_disconnect_robot):
             return
         try:
             if self.disconnect_robot():
@@ -393,7 +279,7 @@ class MainWindow(ImpedanceIntegration, QMainWindow):
             self._udp_samples_enabled = True
 
     def disconnect_robot(self):
-        if self.defer_until_admittance_stopped(self.disconnect_robot):
+        if self.defer_until_impedance_stopped(self.disconnect_robot):
             return False
         with self._udp_snapshot_lock:
             self._udp_samples_enabled = False
@@ -420,9 +306,6 @@ class MainWindow(ImpedanceIntegration, QMainWindow):
         if self.impedance_busy():
             self.request_impedance_stop()
             return False
-        if self.admittance_mode != 'off':
-            self.request_admittance_stop()
-            return False
         try:
             self.stop_control()
             return True
@@ -435,18 +318,13 @@ class MainWindow(ImpedanceIntegration, QMainWindow):
         if self.impedance_busy():
             self.request_impedance_stop()
             return False
-        if self.admittance_mode != 'off':
-            self.request_admittance_stop()
-            return False
         self.jog_timer.stop()
         self.udp_control_timer.stop()
         self.control_source = 'stopping'
         self._jog_velocity = None
         self._jog_mode = None
-        self._udp_synced = False
         self._udp_sync_pending = False
         self._move_target = None
-        self._udp_sync_parameters = None
         if self.gripper is not None:
             self.gripper.pause()
         try:
@@ -454,7 +332,6 @@ class MainWindow(ImpedanceIntegration, QMainWindow):
                 self.rtde_controller.stop(stop_script=stop_script)
         except (RuntimeError, OSError, RTDEException, URTcpError):
             self._control_stop_failed = True
-            self._admittance_message = '停止尚未确认，请检查机器人状态'
             self.update_buttons()
             raise
         self._control_stop_failed = False
@@ -469,7 +346,7 @@ class MainWindow(ImpedanceIntegration, QMainWindow):
         self.append_message(self.dashboard_client.brake_release())
 
     def on_power_off(self):
-        if self.defer_until_admittance_stopped(self.on_power_off):
+        if self.defer_until_impedance_stopped(self.on_power_off):
             return
         try:
             self.stop_control(stop_script=True)
@@ -536,8 +413,8 @@ class MainWindow(ImpedanceIntegration, QMainWindow):
         self.robot_ready = (state is not None and state.robot_mode == ROBOT_MODE_RUNNING
                             and state.safety_mode in (1, 2))
         if was_ready and not self.robot_ready:
-            if self.admittance_mode != 'off' or self.impedance_busy():
-                self.defer_until_admittance_stopped(self.release_unready_controller, automatic=True)
+            if self.impedance_busy():
+                self.defer_until_impedance_stopped(self.release_unready_controller)
             else:
                 self.on_stop_control()
                 self.release_unready_controller()
@@ -551,9 +428,6 @@ class MainWindow(ImpedanceIntegration, QMainWindow):
             except (RuntimeError, OSError, RTDEException) as exc:
                 self.append_message(f'RTDE 初始化失败：{exc}')
         self.update_motion_status(state)
-        self.update_admittance_status()
-        self.record_admittance_application_state()
-        self.report_admittance_log_error()
         self.update_telemetry_status()
         self.update_torque_subscription()
         self.update_buttons()
@@ -573,7 +447,7 @@ class MainWindow(ImpedanceIntegration, QMainWindow):
         connected = self.connected_ip is not None
         ready = connected and self.robot_ready
         rtde_ready = ready and self.rtde_controller is not None
-        idle = self.control_source == 'idle' and self.admittance_mode == 'off' and not self.impedance_busy()
+        idle = self.control_source == 'idle' and not self.impedance_busy()
         for name in ('Shutdown', 'URPowerOn', 'URBrakeRelease', 'Stop', 'StopRTDE'):
             getattr(self, f'pushButton_{name}').setEnabled(connected)
         for name in ('HOME', 'URScriptMoveJ'):
@@ -582,34 +456,25 @@ class MainWindow(ImpedanceIntegration, QMainWindow):
         joint_command = command is not None and command.mode == UDPControlMode.JOINT_TRACK
         self.pushButton_UDPSync.setEnabled(rtde_ready and idle and joint_command)
         self.pushButton_RTDEUDP.setEnabled(rtde_ready and idle and joint_command)
-        self.pushButton_Admittance.setEnabled(True)
         telemetry_phase = (None if self._telemetry_recorder is None else
                            self._telemetry_recorder.get_status()['phase'])
         self.pushButton_Telemetry.setEnabled(connected and telemetry_phase != 'stopping')
-        hidden = (self.admittance_mode != 'off' and
-                  (self.admittance_window is None or not self.admittance_window.isVisible()))
-        self.label_AdmittanceStatus.setText(
-            self._admittance_message + ('；监视窗口已隐藏，控制继续' if hidden else ''))
-        self.horizontalSlider_SpeedSlider.setEnabled(rtde_ready and self._admittance_worker is None and not self.impedance_busy())
+        self.horizontalSlider_SpeedSlider.setEnabled(rtde_ready and not self.impedance_busy())
         for button in self.jog_buttons:
             button.setEnabled(rtde_ready and (idle or self.control_source == 'jog'))
-        self.update_admittance_window_context()
 
     def update_motion_status(self, state):
-        """点位运动完成后解锁入口，同步结果仅供下一次遥操作导纳使用。"""
+        """点位运动完成并停稳后解锁入口，保留主从同步完成提示。"""
         if self.control_source != 'moveJ' or state is None:
             return
         reached = np.max(np.abs(np.asarray(state.q_actual) - self._move_target)) <= 0.01
-        stationary_limit = (admittance_config.STATIONARY_MAX_QD_RAD_S if self._udp_sync_parameters is None
-                            else self._udp_sync_parameters['STATIONARY_MAX_QD_RAD_S'])
-        stationary = np.max(np.abs(state.qd_actual)) <= stationary_limit
+        stationary = np.max(np.abs(state.qd_actual)) <= STATIONARY_MAX_QD_RAD_S
         if reached and stationary:
             was_sync = self._udp_sync_pending
             if not self.on_stop_control():
                 return
-            self._udp_synced = was_sync
             if was_sync:
-                self.append_message('主从同步完成；保持主端静止，可开启遥操作导纳')
+                self.append_message('主从同步完成，可显式开启 UDP 跟随')
 
     def release_unready_controller(self):
         """机器人失去就绪状态后，仅在停止确认后释放原控制器。"""
@@ -622,64 +487,6 @@ class MainWindow(ImpedanceIntegration, QMainWindow):
             self.rtde_controller.close()
             self.rtde_controller = None
 
-    def on_admittance(self):
-        """启动导纳按钮打开同一窗口；首次默认六轴固定参考，实际启动由窗口按钮发起。"""
-        if self.admittance_window is None:
-            window = AdmittanceWindow(settings=self._display_settings, parent=self)
-            self.admittance_window = window
-            window.start_requested.connect(self.start_admittance_run)
-            window.stop_requested.connect(self.request_admittance_stop)
-            window.sync_requested.connect(self.sync_admittance_master)
-            window.apply_requested.connect(self.on_admittance_parameters_applied)
-            window.visibility_changed.connect(self.on_admittance_visibility)
-            window.logging_toggled.connect(self.on_admittance_logging_toggled)
-            window.operator_event_requested.connect(self.record_admittance_operator_event)
-            if self._admittance_parameters is not None:
-                revision = self._admittance_runs[-1]['parameter_revision']
-                window.set_effective(self._admittance_parameters, revision)
-        self.update_admittance_window_context()
-        self.admittance_window.show()
-        self.admittance_window.raise_()
-        self.admittance_window.activateWindow()
-        self.refresh_admittance_window()
-
-    def on_admittance_visibility(self, visible):
-        if self._admittance_logger is not None:
-            self._admittance_logger.record('monitor_visibility', {'visible': visible})
-        self.admittance_window.monitor.set_visible(visible)
-        if visible:
-            self.admittance_monitor_timer.start(50)
-        else:
-            self.admittance_monitor_timer.stop()
-        self.update_buttons()
-
-    def on_admittance_parameters_applied(self):
-        self.append_message(f'导纳准备参数已应用，修订号 {self.admittance_window.parameters.revision}')
-        self.update_admittance_window_context()
-
-    def admittance_log_status(self):
-        """开关属于本次应用会话；上一轮写盘期间仍可准备下一轮的选择。"""
-        status = ({'active': False, 'path': None, 'record_count': 0, 'dropped_count': 0,
-                   'pending_count': 0, 'error': None,
-                   'logger_timing': {'schema_version': 1, 'producer': {}, 'writer': {},
-                                     'queue_observed_high_watermark': 0, 'queue_age': None}}
-                  if self._admittance_logger is None else self._admittance_logger.get_status())
-        status['enabled'] = self._admittance_logging_enabled
-        return status
-
-    def on_admittance_logging_toggled(self, enabled):
-        """只切换诊断记录；运行中的控制参数和运动状态不随开关变化。"""
-        self._admittance_logging_enabled = enabled
-        with QtCore.QSignalBlocker(self.checkBox_AdmittanceLogging):
-            self.checkBox_AdmittanceLogging.setChecked(enabled)
-        if self._admittance_logger is not None and self._admittance_run is not None:
-            status = (self.rtde_controller.get_status()['admittance']
-                      if self._admittance_handoff_complete else self._last_admittance_status)
-            self._admittance_logger.set_enabled(enabled, context={
-                'run_metadata': deepcopy(self._admittance_run), 'controller_status': status,
-            })
-        self.append_message('导纳调试日志已开启' if enabled else '导纳调试日志已关闭')
-        self.update_admittance_window_context()
 
     def on_telemetry(self):
         """标准 RTDE 遥测可以在静止或其他控制模式运行时独立开关。"""
@@ -735,464 +542,9 @@ class MainWindow(ImpedanceIntegration, QMainWindow):
                 f"记录中 · 偏差 {max(latest['joint_position_deviation_ratios']):.3f} · "
                 f"碰撞 {max(latest['collision_detection_ratios']):.3f}")
 
-    def record_admittance_operator_event(self, event, note):
-        """标注人为观察与最近收到的机器人样本；停止意图仍交由原停止入口处理。"""
-        label = OPERATOR_EVENTS[event]
-        event_monotonic_ns = time.monotonic_ns()
-        event_wall_time_ns = time.time_ns()
-        log_status = self.admittance_log_status()
-        recorded = False
-        if (self._admittance_run is not None and log_status['enabled']
-                and log_status['active'] and log_status['error'] is None):
-            status = (self.rtde_controller.get_status()['admittance']
-                      if self._admittance_handoff_complete else None)
-            pages = {} if status is None else {
-                **status['continuous'], 'load': status['load'],
-            }
-            recorded = self._admittance_logger.record('operator_event', {
-                'event': event, 'label': label, 'note': note,
-                'event_monotonic_ns': event_monotonic_ns, 'event_wall_time_ns': event_wall_time_ns,
-                'run_id': self._admittance_run['run_id'],
-                'association': '点击时最近收到的机器人状态；主机事件与机器人样本异步，不代表同周期',
-                'latest_robot_state': {
-                    'timestamp': None if status is None else status['timestamp'],
-                    'state_receive_count': None if status is None else status['state_receive_count'],
-                    'state_received_monotonic': None if status is None else status['state_received_monotonic'],
-                    'derived_valid': None if status is None else status['derived_valid'],
-                    'lifecycle_valid': None if status is None else status['lifecycle_valid'],
-                    'telemetry_layout': None if status is None else status['telemetry_layout'],
-                    'page_type': None if status is None else status['page_type'],
-                    'page_seq': None if status is None else status['page_seq'],
-                    'model_sample_seq': None if status is None else status['model_sample_seq'],
-                    'independent_pages': {
-                        name: None if page is None else {key: page[key] for key in (
-                            'run_id', 'page_seq', 'model_sample_seq',
-                            'snapshot_time_s', 'received_monotonic_s')}
-                        for name, page in pages.items()
-                    },
-                },
-            })
-        message = (f'人工事件“{label}”已提交日志队列；待文件写入。' if recorded else
-                   f'人工事件“{label}”未记录：本轮日志不可用、已关闭或队列已满。')
-        if not note:
-            message += ' 备注为空，请在后续记录中补充接触位置与施力方向。'
-        self.admittance_window.operator_event_result(message)
-        self.append_message(message)
-        if event == 'stop_requested':
-            self.request_admittance_stop()
-
-    def report_admittance_log_error(self):
-        """写盘失败独立报告，保留机械臂控制及停止确认流程。"""
-        status = self.admittance_log_status()
-        if status['error'] is not None and status['error'] != self._admittance_reported_log_error:
-            self._admittance_reported_log_error = status['error']
-            self.append_message(f"导纳日志记录失败：{status['error']}；路径：{status['path']}")
-
-    def record_admittance_application_state(self):
-        """以界面状态周期补充独立通道上下文，不替代逐包 RTDE 日志。"""
-        if self._admittance_run is None or not self._admittance_logging_enabled:
-            return
-        udp = self.udp_client.get_monitor_snapshot()
-        command = udp['command']
-        udp['command'] = (None if command is None else {
-            'q_arm': list(command.q_arm), 'mode': command.mode,
-            'q_gripper': list(command.q_gripper), 'received_time': command.recv_time,
-        })
-        self._admittance_logger.record('application_state', {
-            'sample_source': '主界面状态定时器；目标 10 Hz，各通道独立采样',
-            'control_source': self.control_source, 'robot_ready': self.robot_ready,
-            'stop_pending': self._admittance_stop_pending,
-            'handoff_complete': self._admittance_handoff_complete,
-            'udp_synced': self._udp_synced, 'udp_sync_pending': self._udp_sync_pending,
-            'speed_slider_percent': self.horizontalSlider_SpeedSlider.value(),
-            'collection_active': self.collector.episode_active,
-            'monitor_visible': self.admittance_window is not None and self.admittance_window.isVisible(),
-            'ui_timing': deepcopy(self._ui_timing),
-            'udp': udp,
-            'gripper': None if self.gripper is None else self.gripper.get_monitor_snapshot(),
-        })
-
-    def on_admittance_log_finished(self, worker):
-        """后台排空完成后报告路径，按本轮身份更新采集元数据。"""
-        result = worker.result
-        for run in self._admittance_runs:
-            if run['id'] == worker.summary['run_id']:
-                run['debug_log'] = result
-                break
-        self.collector.update_metadata({'admittance_runs': self._admittance_runs})
-        if result['error'] is not None:
-            self.append_message(f"导纳日志写盘失败：{result['error']}；路径：{result['path']}")
-        elif result['path'] is not None:
-            self.append_message(f"导纳日志已保存：{result['path']}（{result['record_count']} 条，丢弃 {result['dropped_count']} 条）")
-        self._admittance_log_finish_workers.remove(worker)
-        worker.deleteLater()
-        self.update_admittance_window_context()
-
-    def update_admittance_window_context(self):
-        window = self.admittance_window
-        if window is None:
-            return
-        parameters = window.parameters.prepared_parameters
-        command, _ = self.get_udp_snapshot_and_count(parameters['MASTER_FRAME_TIMEOUT_S'])
-        state = self.get_robot_snapshot()
-        fresh_master = command is not None and command.mode == UDPControlMode.JOINT_TRACK
-        aligned = (fresh_master and state is not None and
-                   np.max(np.abs(np.asarray(command.q_arm) - state.q_actual)) <=
-                   parameters['TELEOP_SYNC_TOLERANCE_RAD'])
-        occupied = self.admittance_mode != 'off'
-        run = self._admittance_run or (self._admittance_runs[-1] if self._admittance_runs else None)
-        window.update_context({
-            'robot_ready': self.robot_ready and self.rtde_controller is not None,
-            'busy': self.control_source != 'idle', 'occupied': occupied,
-            'stop_pending': self._admittance_stop_pending,
-            'master_fresh': fresh_master, 'synced': self._udp_synced and aligned,
-            'phase': self._admittance_message, 'run_id': self._last_admittance_run_id,
-            'robot_address': self.connected_ip or self.robot_ip,
-            'controller_joint_limits': (None if self.rtde_controller is None else
-                                        self.rtde_controller.get_status()['joint_position_limit']),
-            'parameters_revision': None if run is None else run['parameter_revision'],
-            'run_metadata': deepcopy(run),
-            'debug_log_status': self.admittance_log_status(),
-            'speed_slider_percent': self.horizontalSlider_SpeedSlider.value(),
-        })
-
-    def refresh_admittance_window(self):
-        """显示采样独立于控制与采集，只在独立窗口可见时执行。"""
-        window = self.admittance_window
-        if window is None or not window.isVisible():
-            return
-        self.update_admittance_window_context()
-        now = time.monotonic()
-        realtime = None
-        if self.realtime_client is not None:
-            snapshot = self.realtime_client.get_snapshot()
-            state = snapshot['state']
-            if state is not None:
-                realtime = {
-                    'timestamp': state.time, 'actual_q': state.q_actual,
-                    'actual_qd': state.qd_actual, 'actual_TCP_pose': state.tcp_pose,
-                    'received_monotonic': snapshot['received_monotonic'],
-                    'tcp_force': state.tcp_force,
-                    'speed_scaling': state.fields['speed_scaling'],
-                    'requested_speed_percent': self.horizontalSlider_SpeedSlider.value(),
-                    'last_error': snapshot['error'],
-                }
-        ft_sensor = None
-        torque_reader = self.get_display_torque_reader()
-        if torque_reader is not None:
-            torque = torque_reader.get_latest()
-            if torque is not None:
-                ft_sensor = {'name': ('原始关节力矩订阅' if SHOW_RAW_JOINT_TORQUES else 'UR 内部补偿关节力矩'),
-                             'timestamp': torque[0],
-                             'values': torque[1], 'received_monotonic': None}
-        status = self._last_admittance_status
-        if (self.admittance_mode != 'off' and self._admittance_handoff_complete
-                and self.rtde_controller is not None):
-            status = self.rtde_controller.get_status()['admittance']
-            self._last_admittance_status = status
-        window.update_context({'diagnostic': None if status is None else status['diagnostic']})
-        run = self._admittance_run or (self._admittance_runs[-1] if self._admittance_runs else None)
-        snapshot = window.monitor.update(
-            idle_admittance_status() if status is None else status,
-            self.udp_client.get_monitor_snapshot(),
-            run_id=self._last_admittance_run_id, connected=self.connected_ip is not None,
-            realtime=realtime, gripper=None if self.gripper is None else self.gripper.get_monitor_snapshot(),
-            ft_sensor=ft_sensor, now=now,
-            parameters=window.parameters.prepared_parameters,
-            parameter_revision=None if run is None else run['parameter_revision'],
-            reference_source=window.reference_source, space=window.space,
-            realtime_timeout_s=ROBOT_STATE_TIMEOUT_S,
-            context={
-                'feedback_destination': (UDP_REMOTE_IP, UDP_REMOTE_PORT),
-                'udp_synced': self._udp_synced, 'udp_sync_pending': self._udp_sync_pending,
-                'gripper_following': (self.control_source == 'udp' and self.gripper is not None
-                                      and self.get_gripper_feedback() is not None and not self.gripper.is_paused),
-                'requested_speed_percent': self.horizontalSlider_SpeedSlider.value(),
-            })
-        window.update_snapshot(snapshot)
-
-    def start_admittance_run(self, reference_source, space, config, revision):
-        """先在界面线程占用本轮控制权，再异步交接现有控制连接。"""
-        window = self.admittance_window
-        if window.parameters.has_unapplied_changes:
-            self.append_message('请先应用尚未提交的参数草稿')
-            return
-        if (self.control_source != 'idle' or self.admittance_mode != 'off' or
-                self._control_stop_failed or not self.robot_ready or self.rtde_controller is None):
-            self.append_message('请先停止当前运动，并确认机器人就绪')
-            return
-        try:
-            parameters = admittance_config.validate_run_config(reference_source, space, config=config)
-        except ValueError as exc:
-            self.append_message(f'导纳参数无效：{exc}')
-            return
-        state = self.get_robot_snapshot()
-        if state is None or np.max(np.abs(state.qd_actual)) > parameters['STATIONARY_MAX_QD_RAD_S']:
-            self.append_message('导纳偏置采样前请保持机器人静止、无外部接触')
-            return
-        self._udp_follow_event_seq = self.udp_client.get_monitor_snapshot()['control_event_seq']
-        command, source_seq = self.get_udp_snapshot_and_count(parameters['MASTER_FRAME_TIMEOUT_S'])
-        if reference_source == 'teleop':
-            if command is None or command.mode != UDPControlMode.JOINT_TRACK:
-                self.append_message('遥操作导纳要求新鲜的主端关节跟踪指令')
-                return
-            aligned = np.max(np.abs(np.asarray(command.q_arm) - state.q_actual)) <= parameters['TELEOP_SYNC_TOLERANCE_RAD']
-            if not self._udp_synced or not aligned:
-                self.append_message('请保持主端静止，先同步主从并等待完成，再启动遥操作导纳')
-                return
-        self._admittance_stop_event = threading.Event()
-        # 每轮单独统计界面回调；实际 OpenGL 绘制发生在后续 Qt 绘制事件中。
-        self._ui_timing.clear()
-        self._admittance_stop_pending = False
-        self._admittance_handoff_complete = False
-        self._last_admittance_status = None
-        self._admittance_parameters = None
-        window.clear_effective()
-        self.admittance_mode = space
-        self._admittance_reference_source = reference_source
-        self.control_source = 'admittance_starting'
-        self._udp_synced = False
-        self._last_collected_admittance_time = None
-        self._last_collected_submitted_seq = None
-        self._last_collected_master_count = None
-        self._admittance_message = '导纳启动中：静止采样偏置，请勿接触机器人'
-        if parameters['DIAGNOSTIC_MODE'] != 'admittance':
-            self._admittance_message = (
-                f"{parameters['DIAGNOSTIC_MODE']}，观测J{parameters['DIAGNOSTIC_AXIS']}，限时{parameters['DIAGNOSTIC_DURATION_S']:g}秒；"
-                "启动中：静止采样偏置，请勿接触机器人")
-        self._last_admittance_run_id = len(self._admittance_runs) + 1
-        self._admittance_run = {
-            'record_version': ADMITTANCE_RECORD_VERSION,
-            'id': self._last_admittance_run_id, 'parameter_revision': revision,
-            'run_id': self._last_admittance_run_id, 'robot_address': self.connected_ip,
-            'started_at': time.time(), 'reference_source': reference_source, 'space': space,
-            'reference_behavior': 'moving_reference' if reference_source == 'teleop' else 'fixed_anchor',
-            'model': parameters['DIAGNOSTIC_MODE'] if parameters['DIAGNOSTIC_MODE'] != 'admittance' else 'mass_damper_spring',
-            'backend': 'urscript',
-            'source_codes': deepcopy(ADMITTANCE_SOURCE_CODES),
-            'prepared_parameters': deepcopy(parameters), 'parameters': None,
-            'units_and_coordinates': None, 'master_applicable': reference_source == 'teleop',
-            'debug_logging_enabled_at_start': self._admittance_logging_enabled,
-            'hold_diagnostic': {
-                'enabled': parameters['DIAGNOSTIC_MODE'] != 'admittance',
-                'mode': parameters['DIAGNOSTIC_MODE'],
-                'motion_axis': parameters['DIAGNOSTIC_MOTION_AXIS'],
-                'axis': parameters['DIAGNOSTIC_AXIS'],
-                'duration_s': parameters['DIAGNOSTIC_DURATION_S'],
-                'settle_s': parameters['DIAGNOSTIC_SETTLE_S'],
-                'model_design_s': parameters['MODEL_DT_S'],
-                'servo_design_s': parameters['SERVO_DT_S'],
-                'state_hz': parameters['DIAGNOSTIC_STATE_HZ'],
-                'purpose': '按显式类型执行保持或预设微动；外力不驱动诊断目标，不验证柔顺闭环',
-            },
-        }
-        self._admittance_logger = AdmittanceLogger(enabled=self._admittance_logging_enabled)
-        self._admittance_reported_log_error = None
-        self._admittance_logger.start({
-            **deepcopy(self._admittance_run), 'python_version': sys.version,
-            'units_and_coordinates': admittance_config.units(reference_source, space, config=parameters),
-            'state_sampling': '每个实际收到的专用 RTDE 输出包；配置频率不代表保证的采样率',
-        })
-        self._admittance_runs.append(self._admittance_run)
-        self.collector.update_metadata({'admittance_runs': self._admittance_runs})
-        self.set_joint_targets_readonly(True)
-        if self.gripper is not None:
-            self.gripper.pause()
-        self.update_buttons()
-        self.append_message(self._admittance_message)
-        self.dispatch_admittance_worker('start', {
-            'reference_source': reference_source, 'space': space, 'config': deepcopy(parameters),
-            'q_master': command.q_arm if reference_source == 'teleop' else None,
-            'source_seq': source_seq if reference_source == 'teleop' else None,
-            'udp_identity': (command.master_session, command.cmd_seq) if reference_source == 'teleop' else (0, 0),
-        })
-
-    def dispatch_admittance_worker(self, operation, start_kwargs=None):
-        """同一时刻只有一个启停等待任务；完成收尾仍在界面线程。"""
-        worker = AdmittanceLifecycleWorker(
-            self.rtde_controller, operation, start_kwargs=start_kwargs,
-            stop_event=self._admittance_stop_event, log_sink=self._admittance_logger, parent=self)
-        self._admittance_worker = worker
-        self._admittance_worker_result = None
-        worker.completed.connect(self.on_admittance_worker_result)
-        worker.finished.connect(self.on_admittance_worker_finished)
-        worker.start()
-
-    def on_admittance_worker_result(self, result):
-        self._admittance_worker_result = result
-
-    def on_admittance_worker_finished(self):
-        worker = self._admittance_worker
-        result = self._admittance_worker_result
-        self._admittance_worker = None
-        self._admittance_worker_result = None
-        worker.deleteLater()
-        status = result['status']
-        self._admittance_logger.record('lifecycle_result', deepcopy(result))
-        if result['operation'] == 'start':
-            self._admittance_handoff_complete = result['parameters_accepted']
-            if self._admittance_handoff_complete:
-                self.record_admittance_status(status)
-            if result['error']:
-                self.append_message(f"导纳启动失败：{result['error']}")
-            if self._admittance_stop_pending:
-                self.dispatch_admittance_worker('stop')
-                return
-            if not result['success']:
-                if result['error'] is not None or (status is not None and status['active']):
-                    self._control_stop_failed = True
-                    self.control_source = 'stopping'
-                    self._admittance_message = result['error'] or '导纳启动未完成，需显式停止'
-                else:
-                    self.finish_admittance(result['error'] or '导纳启动已取消', status)
-            else:
-                self.control_source = 'udp' if self._admittance_reference_source == 'teleop' else 'admittance_fixed'
-                if self._admittance_reference_source == 'teleop':
-                    self.udp_control_timer.start(max(1, round(1000 / self._admittance_parameters['TELEOP_REFERENCE_HZ'])))
-        elif result['success']:
-            if self._admittance_handoff_complete:
-                self.record_admittance_status(status)
-                self.finish_admittance(status['last_error'] or status['exit_reason_text'] or '导纳已停止', status)
-            else:
-                self.finish_admittance('导纳启动已取消')
-        else:
-            self._admittance_stop_pending = False
-            self._control_stop_failed = True
-            self._admittance_message = f"停止尚未确认：{result['error']}"
-            self.append_message(self._admittance_message)
-        self.update_buttons()
-
-    def defer_until_admittance_stopped(self, action, *, automatic=False):
-        """断开、下电和退出等待当前自定义后端的停止确认。"""
-        if self.defer_until_impedance_stopped(action):
-            return True
-        if self.admittance_mode == 'off':
-            return False
-        if not automatic or self._admittance_after_stop is None:
-            self._admittance_after_stop = action
-        self.request_admittance_stop()
-        return True
-
-    def request_admittance_stop(self):
-        """停止目标生产并保留跨越启动交接阶段的同一个停止事件。"""
-        if self.admittance_mode == 'off':
-            return
-        first_request = not self._admittance_stop_pending
-        self.udp_control_timer.stop()
-        self.jog_timer.stop()
-        self.control_source = 'stopping'
-        self._udp_synced = False
-        if self.gripper is not None:
-            self.gripper.pause()
-        self._admittance_stop_event.set()
-        self.rtde_controller.request_admittance_stop()
-        self._admittance_stop_pending = True
-        self._admittance_message = '导纳停止中，正在等待机器人确认'
-        if first_request:
-            self._admittance_logger.record('application_stop_requested', {
-                'control_source': self.control_source, 'phase': self._admittance_message,
-            })
-            self.append_message(self._admittance_message)
-        self.update_buttons()
-        if self._admittance_worker is None:
-            self.dispatch_admittance_worker('stop')
-
-    def record_admittance_status(self, status):
-        """后端接受参数后立即保存，不等待机器人 TCP 配置到达。"""
-        self._last_admittance_status = status
-        run = self._admittance_run
-        if run is None:
-            return
-        changed = False
-        if run['parameters'] is None:
-            self._admittance_parameters = deepcopy(status['parameters'])
-            run['parameters'] = deepcopy(status['parameters'])
-            run['units_and_coordinates'] = admittance_config.units(
-                run['reference_source'], run['space'], config=status['parameters'])
-            self.admittance_window.set_effective(status['parameters'], run['parameter_revision'])
-            changed = True
-        if status['robot_configuration'] is not None and 'robot_configuration' not in run:
-            run['robot_configuration'] = deepcopy(status['robot_configuration'])
-            changed = True
-        if status['controller_version'] is not None and 'controller_version' not in run:
-            run['controller_version'] = deepcopy(status['controller_version'])
-            changed = True
-        if status['q_start'] is not None and 'q_start' not in run:
-            # 锚点只取机器人已确认的本轮固定名义参考，后续实际运动不能改写。
-            run['q_start'] = list(status['q_start'])
-            changed = True
-        # 收发点累计的最坏值随快照保存；20 Hz 采集只记录统计快照，不反推逐帧时序。
-        run['timing_diagnostics'] = {
-            key: status[key] for key in ADMITTANCE_HOST_TIMING_FIELDS + ADMITTANCE_ROBOT_HEARTBEAT_FIELDS
-        }
-        run['timing_diagnostics']['host_timing'] = deepcopy(status['host_timing'])
-        run['continuous_pages'] = deepcopy({**status['continuous'], 'load': status['load']})
-        if changed:
-            self._admittance_logger.record('run_metadata_updated', deepcopy(run))
-            self.collector.update_metadata({'admittance_runs': self._admittance_runs})
-
-    def update_admittance_status(self):
-        if (self.admittance_mode == 'off' or self.rtde_controller is None or
-                not self._admittance_handoff_complete or self._admittance_worker is not None):
-            return
-        status = self.rtde_controller.get_status()['admittance']
-        self.record_admittance_status(status)
-        if status['stopped_confirmed'] and not status['active'] and not self._control_stop_failed:
-            self.finish_admittance(status['last_error'] or status['exit_reason_text'] or '导纳已停止', status)
-        elif status['last_error']:
-            self._admittance_message = f"导纳异常：{status['last_error']}"
-        elif status['running']:
-            space = '关节' if self.admittance_mode == 'joint' else '末端'
-            source = '遥操作导纳' if self._admittance_reference_source == 'teleop' else '定点柔顺'
-            self._admittance_message = (
-                f"{self._admittance_parameters['DIAGNOSTIC_MODE']}：运行中，观测J{self._admittance_parameters['DIAGNOSTIC_AXIS']}"
-                if self._admittance_parameters['DIAGNOSTIC_MODE'] != 'admittance' else f'{space}{source}：运行中')
-        else:
-            self._admittance_message = f"导纳：{status['phase_name']}"
-
-    def finish_admittance(self, reason, status=None):
-        """机器人确认退出后收尾；未交接即取消时不借用上一轮样本。"""
-        self.udp_control_timer.stop()
-        if self.gripper is not None:
-            self.gripper.pause()
-        if self._admittance_run is not None:
-            if status is not None and self._admittance_handoff_complete:
-                self.record_admittance_status(status)
-                self.collect_admittance_sample(time.time(), status)
-            self._admittance_run.update(ended_at=time.time(), exit_reason=reason,
-                                        exit_code=None if status is None else status['exit_reason'])
-            self._admittance_logger.record('application_run_finished', {
-                'reason': reason, 'controller_status': deepcopy(status),
-            })
-            self._admittance_run['debug_log'] = self._admittance_logger.get_status()
-            log_worker = AdmittanceLogFinishWorker(
-                self._admittance_logger, self._admittance_run, parent=self)
-            self._admittance_log_finish_workers.append(log_worker)
-            log_worker.finished.connect(lambda worker=log_worker: self.on_admittance_log_finished(worker))
-            log_worker.start()
-            self.collector.update_metadata({'admittance_runs': self._admittance_runs})
-            self._admittance_run = None
-        self._admittance_message = reason
-        self.admittance_mode = 'off'
-        self._admittance_reference_source = None
-        self._admittance_stop_pending = False
-        self.control_source = 'idle'
-        self._control_stop_failed = False
-        self.set_joint_targets_readonly(False)
-        self.append_message(reason)
-        action = self._admittance_after_stop
-        self._admittance_after_stop = None
-        if action is not None:
-            QtCore.QTimer.singleShot(0, action)
-
-    def sync_admittance_master(self):
-        """窗口同步使用本次准备参数，普通 UDP 跟随保留原有策略。"""
-        if self.admittance_window.reference_source != 'teleop':
-            return
-        self.on_sync_udp(config=self.admittance_window.parameters.prepared_copy())
 
     def on_jog_pressed(self, mode, index, direction):
-        if self.admittance_mode != 'off' or self._control_stop_failed:
+        if self._control_stop_failed:
             return
         if not self.on_stop_control():
             return
@@ -1234,7 +586,7 @@ class MainWindow(ImpedanceIntegration, QMainWindow):
         self.move_joint(UR_HOME_RAD)
 
     def move_joint(self, q_rad):
-        if self.admittance_mode != 'off' or self._control_stop_failed:
+        if self._control_stop_failed:
             return False
         if not self.on_stop_control():
             return False
@@ -1249,7 +601,7 @@ class MainWindow(ImpedanceIntegration, QMainWindow):
         return True
 
     def on_start_udp(self):
-        if self.admittance_mode != 'off' or self._control_stop_failed:
+        if self._control_stop_failed:
             return
         if not self.on_stop_control():
             return
@@ -1274,9 +626,7 @@ class MainWindow(ImpedanceIntegration, QMainWindow):
             self.on_stop_control()
             self.append_message('UDP 跟随已停止：' + str(udp['control_event_reason']))
             return
-        timeout_s = (UDP_COMMAND_TIMEOUT_S if self.admittance_mode == 'off' else
-                     self._admittance_parameters['MASTER_FRAME_TIMEOUT_S'])
-        command, source_seq = self.get_udp_snapshot_and_count(timeout_s)
+        command, source_seq = self.get_udp_snapshot_and_count()
         if command is None or command.mode != UDPControlMode.JOINT_TRACK:
             self.on_stop_control()
             self.append_message('UDP 跟随已停止：关闭、断流或不支持的控制模式')
@@ -1288,27 +638,21 @@ class MainWindow(ImpedanceIntegration, QMainWindow):
             self.on_stop_control()
             self.append_message(f'UDP 目标提交失败：{exc}')
             return
-        admittance_running = (self.admittance_mode == 'off' or
-                              self.rtde_controller.get_status()['admittance']['running'])
-        if self.get_gripper_feedback() is not None and admittance_running:
+        if self.get_gripper_feedback() is not None:
             self.gripper.set_target_position(command.q_gripper[0])
             if self.gripper.is_paused:
                 self.gripper.resume()
 
-    def on_sync_udp(self, checked=False, *, config=None):
-        if (self.admittance_mode != 'off' or self._control_stop_failed or
+    def on_sync_udp(self, checked=False):
+        if (self._control_stop_failed or
                 self.control_source != 'idle' or not self.robot_ready or self.rtde_controller is None):
             return
-        if config is None:
-            config = (admittance_config.snapshot() if self.admittance_window is None else
-                      self.admittance_window.parameters.prepared_copy())
-        command, _ = self.get_udp_snapshot_and_count(config['MASTER_FRAME_TIMEOUT_S'])
+        command, _ = self.get_udp_snapshot_and_count()
         if command is None or command.mode != UDPControlMode.JOINT_TRACK:
             return
         if not self.move_joint(command.q_arm):
             return
         self._udp_sync_pending = True
-        self._udp_sync_parameters = deepcopy(config)
         if self.get_gripper_feedback() is not None:
             self.gripper.move(command.q_gripper[0], speed=GRIPPER_SPEED_DEFAULT,
                               force=GRIPPER_FORCE_DEFAULT)
@@ -1317,14 +661,14 @@ class MainWindow(ImpedanceIntegration, QMainWindow):
     def on_speed_changed(self):
         speed_percent = self.horizontalSlider_SpeedSlider.value()
         self.label_SpeedSlider.setText(f'限速: {speed_percent}%')
-        if self.rtde_controller is not None and self._admittance_worker is None and not self.impedance_busy():
+        if self.rtde_controller is not None and not self.impedance_busy():
             self.rtde_controller.set_speed_slider(speed_percent / 100)
 
     def update_torque_subscription(self):
         """UDP 反馈、显示和遥测共用补偿力矩采样，raw 显示按需订阅。"""
         source_text = ('raw：实际电流换算关节力矩，保留重力、摩擦等分量。'
                        if SHOW_RAW_JOINT_TORQUES else
-                       'UR 内部补偿关节力矩：未减导纳启动偏置，未滤波、未过死区。无有效当前测量时留空。')
+                       'UR 内部补偿关节力矩：未滤波、未过死区。无有效当前测量时留空。')
         self.checkBox_FTSwitch.setToolTip(source_text + ' 取消勾选显示 TCP 广义力。')
         enabled = self.checkBox_FTSwitch.isChecked() and self.robot_ready and SHOW_RAW_JOINT_TORQUES
         if enabled and self.torque_client is None:
@@ -1373,7 +717,7 @@ class MainWindow(ImpedanceIntegration, QMainWindow):
         t_tau = t_ddq = 0
         event = None
         if controller is not None:
-            ordinary_following = self.control_source == 'udp' and self.admittance_mode == 'off'
+            ordinary_following = self.control_source == 'udp'
             torque, teleop_state, acceleration, t_tau, t_ddq, event = controller.get_udp_feedback(
                 self.compensated_torque_client, ordinary_following=ordinary_following)
         self.udp_client.note_applied(event)
@@ -1489,9 +833,6 @@ class MainWindow(ImpedanceIntegration, QMainWindow):
         else:
             self._last_collected_udp_time = None
             self._last_collected_robot_time = None
-            self._last_collected_admittance_time = None
-            self._last_collected_submitted_seq = None
-            self._last_collected_master_count = None
             self.collector.start_episode()
             self.collection_timer.start(round(1000 / DATA_COLLECT_FREQ))
             self.pushButton_Collect.setText('采集结束')
@@ -1503,7 +844,7 @@ class MainWindow(ImpedanceIntegration, QMainWindow):
         feedback = self.get_gripper_feedback()
         frames = self.get_camera_frames()
         # 每个采样周期使用同一数值时间戳，未更新的数据源不重复入库。
-        if (self._admittance_reference_source != 'fixed' and command is not None
+        if (command is not None
                 and command.recv_time != self._last_collected_udp_time):
             self.collector.push_numeric('MASTER_GRIPPER', [command.q_gripper[0]], timestamp)
             self.collector.push_numeric('MASTER_JOINT', command.q_arm, timestamp)
@@ -1514,83 +855,12 @@ class MainWindow(ImpedanceIntegration, QMainWindow):
             self._last_collected_robot_time = state.time
         if feedback is not None and not self.gripper.is_paused:
             self.collector.push_numeric('UR_GRIPPER', [feedback.open, feedback.current], timestamp)
-        if self.admittance_mode != 'off' and self._admittance_handoff_complete:
-            self.collect_admittance_sample(timestamp, self.rtde_controller.get_status()['admittance'])
         for index, frame in enumerate(frames, 1):
             if frame is not None:
                 # 保留相机后台接收该帧的时间，避免用本次取帧时间覆盖来源时间。
                 self.collector.push_image(f'CAMERA_{index}', frame.image, timestamp=frame.received_time)
         self.collector.step()
 
-    def collect_admittance_sample(self, timestamp, status):
-        """按机器人时间去重保存同一遥测包；不适用的主端字段留空。"""
-        if not self.collector.episode_active or self._admittance_run is None:
-            return
-        run_id = self._admittance_run['id']
-        # 主端接收和主机提交按各自计数去重，不伪装成机器人同时采样。
-        udp = self.udp_client.get_monitor_snapshot()
-        command = udp['command']
-        if (status['reference_source'] == 'teleop' and command is not None
-                and udp['frame_count'] != self._last_collected_master_count):
-            joint_values = command.q_arm if command.mode == UDPControlMode.JOINT_TRACK else [float('nan')] * 6
-            self.collector.push_numeric('ADMITTANCE_MASTER_RECEIVED', [
-                run_id, udp['frame_count'], udp['received_monotonic'], command.mode,
-                *joint_values, *command.q_gripper], timestamp)
-            self._last_collected_master_count = udp['frame_count']
-        if (status['reference_source'] == 'teleop' and status['q_master_submitted'] is not None and
-                status['submitted_source_seq'] != self._last_collected_submitted_seq):
-            self.collector.push_numeric('ADMITTANCE_Q_SUBMITTED', status['q_master_submitted'], timestamp)
-            self.collector.push_numeric('ADMITTANCE_SUBMISSION', [
-                run_id, status['submitted_source_seq'], time.monotonic()], timestamp)
-            self._last_collected_submitted_seq = status['submitted_source_seq']
-        # 启动前只读基线也有机器人时间，只有本轮周期证据成立后才写机器人导纳组。
-        if status['timestamp'] is None or status['cycle_count'] is None:
-            return
-        sample_key = (status['timestamp'], status['phase'])
-        if sample_key == self._last_collected_admittance_time:
-            return
-        source = status['reference_source']
-        space = status['space']
-        teleop = source == 'teleop'
-        self.collector.push_numeric('ADMITTANCE_STATE', [
-            self._admittance_run['id'], 1 if teleop else 3, 1 if space == 'joint' else 2,
-            status['phase'], status['exit_reason'],
-            status['source_seq'] if teleop and status['source_seq'] is not None else float('nan'),
-            status['adopted_source_seq'] if teleop and status['adopted_source_seq'] is not None else float('nan'),
-            status['cycle_count'], status['timestamp'],
-        ], timestamp)
-        page_name = status['page_type']
-        page = (status['load'] if page_name == 'load' else
-                status['continuous'][page_name] if page_name in ('execution', 'timing') else None)
-        if page is not None:
-            self.collector.push_numeric('ADMITTANCE_PAGE_IDENTITY', [
-                self._admittance_run['id'], page['run_id'],
-                {'load': 2, 'execution': 3, 'timing': 4}[page_name], page['page_seq'],
-                page['model_sample_seq'], page['snapshot_time_s'], page['received_monotonic_s'],
-            ], timestamp)
-        groups = {
-            'ADMITTANCE_Q_CMD': status['q_cmd'],
-            'ADMITTANCE_Q_ACTUAL': status['actual_q'],
-            'ADMITTANCE_QD_ACTUAL': status['actual_qd'],
-            'ADMITTANCE_Q_NOM': status['q_nom'],
-            'ADMITTANCE_JOINT_DRIVE' if space == 'joint' else 'ADMITTANCE_CART_DRIVE': status['drive'],
-            'ADMITTANCE_DELTA_Q' if space == 'joint' else 'ADMITTANCE_DELTA_X': (
-                status['delta_q'] if space == 'joint' else status['delta_x']),
-        }
-        if teleop:
-            groups['ADMITTANCE_Q_MASTER'] = status['q_master']
-        else:
-            groups['ADMITTANCE_Q_START'] = status['q_start']
-        for name, values in groups.items():
-            if values is not None:
-                self.collector.push_numeric(name, values, timestamp)
-        self.collector.push_numeric('ADMITTANCE_HOST_TIMING', [
-            float('nan') if status[key] is None else status[key]
-            for key in ADMITTANCE_HOST_TIMING_FIELDS], timestamp)
-        self.collector.push_numeric('ADMITTANCE_ROBOT_HEARTBEAT', [
-            float('nan') if status[key] is None else status[key]
-            for key in ADMITTANCE_ROBOT_HEARTBEAT_FIELDS], timestamp)
-        self._last_collected_admittance_time = sample_key
 
     @staticmethod
     def rgb_to_pixmap(image: np.ndarray) -> QPixmap:
@@ -1610,12 +880,8 @@ class MainWindow(ImpedanceIntegration, QMainWindow):
 
     def append_message(self, message):
         if message is not None:
-            if self._admittance_logger is not None:
-                self._admittance_logger.record('application_message', {'message': str(message)})
             message = time.strftime("%H:%M:%S", time.localtime()) + ': ' + message
             self.plainTextEdit_DashboardMessage.appendPlainText(message)
-            if self.admittance_window is not None:
-                self.admittance_window.append_log(message)
 
     def bind_jog_buttons(self):
         self.jog_buttons = []
@@ -1676,12 +942,11 @@ class MainWindow(ImpedanceIntegration, QMainWindow):
             line_edit.setReadOnly(flag)
 
     def closeEvent(self, event):
-        if self.defer_until_admittance_stopped(self.close):
+        if self.defer_until_impedance_stopped(self.close):
             event.ignore()
             return
         for timer in (self.status_timer, self.robot_view_timer, self.jog_timer,
-                      self.udp_control_timer, self.camera_timer, self.collection_timer,
-                      self.admittance_monitor_timer):
+                      self.udp_control_timer, self.camera_timer, self.collection_timer):
             timer.stop()
         try:
             self.disconnect_robot()
@@ -1692,8 +957,6 @@ class MainWindow(ImpedanceIntegration, QMainWindow):
             self.camera_timer.start(50)
             if self.collector.episode_active:
                 self.collection_timer.start(round(1000 / DATA_COLLECT_FREQ))
-            if self.admittance_window is not None and self.admittance_window.isVisible():
-                self.admittance_monitor_timer.start(50)
             event.ignore()
             return
         self._impedance_timer.stop()
@@ -1714,19 +977,8 @@ class MainWindow(ImpedanceIntegration, QMainWindow):
         for camera in (self.camera_1, self.camera_2):
             if camera is not None:
                 camera.close()
-        # 机械臂已停止后再等待剩余日志落盘，退出时不遗留写盘线程。
-        for worker in list(self._admittance_log_finish_workers):
-            worker.wait()
-            for run in self._admittance_runs:
-                if run['id'] == worker.summary['run_id']:
-                    run['debug_log'] = worker.result
-                    break
-        self.collector.update_metadata({'admittance_runs': self._admittance_runs})
         self.collector.close()
         self.robot_visualizer.close()
-        if self.admittance_window is not None:
-            self.admittance_window.close()
-            self.admittance_window.deleteLater()
         event.accept()
 
 

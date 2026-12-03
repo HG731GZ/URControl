@@ -8,7 +8,7 @@ from pathlib import Path
 import threading
 import time
 
-from impedance_logger import RecordWriter
+from recording.impedance_logger import RecordWriter
 
 
 def monotonic_us():

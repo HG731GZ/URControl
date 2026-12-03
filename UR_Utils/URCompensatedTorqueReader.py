@@ -54,7 +54,7 @@ class URCompensatedTorqueReader:
         if time.monotonic() - latest[0] > .5:
             return {"status": "unavailable", "sample": None, "reason": "补偿力矩读取已超过 500 ms 未更新"}
         if latest[1] is None:
-            return {"status": "unavailable", "sample": None, "reason": "当前控制程序或导纳载荷页未提供有效补偿力矩"}
+            return {"status": "unavailable", "sample": None, "reason": "当前控制程序未提供有效补偿力矩"}
         return {"status": "available", "sample": latest[1], "reason": None}
 
     def get_last_error(self):

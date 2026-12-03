@@ -23,6 +23,6 @@ data/
 /.agents/
 /results/
 /logs/impedance/
-/docs/
+/docs/impedance_teleop_20261104/
 /output/
 /logs/udp/

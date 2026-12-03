@@ -5,7 +5,7 @@
 
 ## Changelog
 
-模型版本记录已整合至[项目现状](../../URControl_项目现状.md#model-provenance)。
+模型版本记录已整合至[项目现状](../../docs/URControl_项目现状.md#model-provenance)。
 
 ## Overview
 

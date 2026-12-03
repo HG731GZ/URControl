@@ -3,7 +3,7 @@
 import threading
 import time
 import json
-from impedance_logger import RecordWriter
+from recording.impedance_logger import RecordWriter
 from UR_Utils.impedance_reference import JointTargetFrame
 
 

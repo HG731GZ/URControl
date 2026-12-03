@@ -9,7 +9,7 @@ from UR_Utils import impedance_telemetry as protocol
 from UR_Utils.impedance_sources import TrajectorySource
 from UR_Utils.rtde_script_transport import ScriptRTDE, ScriptClient
 from UR_Utils.control_stop import confirm_stopped
-from impedance_logger import ImpedanceLogger
+from recording.impedance_logger import ImpedanceLogger
 from UR_Utils.udp_events import monotonic_us, applied_event
 
 

@@ -14,11 +14,8 @@ import rtde_io
 import rtde_receive
 from UR_Utils.URRTDETorqueClient import URRTDETorqueClient
 from UR_Utils.URUdpClient import TeleopState
-from UR_Utils.URAdmittanceController import idle_admittance_status
-from UR_Utils.admittance_process import AdmittanceProcess
 from UR_Utils.impedance_process import ImpedanceProcess
 from UR_Utils.URImpedanceController import idle_impedance_status
-from UR_Utils import admittance_config
 from UR_Utils.ur_pose_math import (
     apply_pose_delta,
     is_pose_reached,
@@ -28,7 +25,7 @@ from UR_Utils.ur_pose_math import (
 
 
 def _ordinary_motion(method):
-    """将普通运动提交与导纳接管互斥，避免检查后发生执行权切换。"""
+    """将普通运动提交与阻抗接管互斥，避免检查后发生执行权切换。"""
     @wraps(method)
     def guarded(self, *args, **kwargs):
         with self._lifecycle_lock:
@@ -193,10 +190,8 @@ class URRTDEController:
         self._speed_watchdog_deadline: Optional[float] = None
         self._last_speed_command_kind: Optional[str] = None
         self._direct_motion_kind: Optional[str] = None
-        self._admittance: Optional[AdmittanceProcess] = None
         self._impedance = None
         self._last_custom_backend = None
-        self._last_admittance_start_accepted = False
         self._ordinary_connected = True
 
     # ------------------------------------------------------------------
@@ -229,10 +224,6 @@ class URRTDEController:
         with self._lifecycle_lock:
             if self._is_shutdown:
                 raise RuntimeError("Controller has been shutdown. Please create a new object.")
-            if self._admittance is not None and self._admittance.active:
-                with self._lock:
-                    self._last_error = "导纳仍占有控制权，请先停止并等待确认"
-                return False
             if self._impedance is not None and self._impedance.active:
                 raise RuntimeError("阻抗仍占有控制权，请先停止并等待确认")
             self._restore_ordinary_connection()
@@ -326,8 +317,6 @@ class URRTDEController:
     def control_owner(self):
         if self._impedance is not None and self._impedance.active:
             return 'impedance'
-        if self._admittance is not None and self._admittance.active:
-            return 'admittance'
         return 'ordinary'
 
     def start_impedance(self, reference_source='trajectory', *, config=None, trajectory=None,
@@ -374,126 +363,16 @@ class URRTDEController:
     def get_impedance_status(self):
         return idle_impedance_status() if self._impedance is None else self._impedance.get_status()
 
-    def start_admittance(
-        self, reference_source: str, space: str, *,
-        q_master: Optional[Sequence[float]] = None, source_seq: Optional[int] = None, udp_identity=(0, 0),
-        config: Optional[dict] = None, stop_event: Optional[threading.Event] = None,
-        log_sink=None,
-    ) -> bool:
-        """使用本轮配置副本接管控制；共享停止事件贯穿排队、交接和偏置采样。"""
-        self._last_admittance_start_accepted = False
-        if stop_event is not None and stop_event.is_set():
-            return False
-        with self._lifecycle_lock:
-            if stop_event is not None and stop_event.is_set():
-                return False
-            if self._is_shutdown:
-                raise RuntimeError("控制器已经关闭")
-            self._require_ordinary_motion()
-            if self._admittance is not None:
-                self._admittance.close()
-            cfg = admittance_config.validate_run_config(reference_source, space, config=config)
-            cfg["JOINT_POSITION_LIMIT_RAD"] = self._joint_position_limit.tolist()
-            backend = AdmittanceProcess(
-                self.robot_ip, reference_source, space,
-                q_master=q_master, source_seq=source_seq, udp_identity=udp_identity, config=cfg, stop_event=stop_event,
-                log_sink=log_sink,
-            )
-            # 先发布本轮后端，使其他线程在等待生命周期锁时也能保留停止请求。
-            self._admittance = backend
-            self._last_custom_backend = "admittance"
-            self._last_admittance_start_accepted = True
-            try:
-                if stop_event is not None and stop_event.is_set():
-                    backend.cancel_before_start()
-                    return False
-                self._stop_ordinary(stop_script=True)
-                if stop_event is not None and stop_event.is_set():
-                    backend.cancel_before_start()
-                    return False
-                with self._rtde_c_lock:
-                    if self._ordinary_connected:
-                        # 本项目 ur-rtde 1.6.3 默认 flags=1 使用下半区；交接时仍释放完整控制连接。
-                        # 专用导纳申请上半区，URCap 占用会在输入配方设置时明确报错。
-                        self.rtde_c.disconnect()
-                        self._ordinary_connected = False
-                with self._lock:
-                    self._last_error = None
-                if stop_event is not None and stop_event.is_set():
-                    backend.cancel_before_start()
-                    return False
-                backend.start()
-                return True
-            except Exception as exc:
-                backend.cancel_before_start(f"导纳接管失败：{exc}")
-                with self._lock:
-                    self._last_error = f"导纳接管失败：{exc}"
-                return False
-
-    @property
-    def last_admittance_start_accepted(self) -> bool:
-        """最近一次串行启动是否已发布本轮后端，供生命周期结果区分上一轮快照。"""
-        return self._last_admittance_start_accepted
-
-    def request_admittance_stop(self) -> None:
-        """不等待生命周期锁，立即唤醒已经建立的专用后端。"""
-        backend = self._admittance
-        if backend is not None and backend.active:
-            backend.request_stop()
 
     def stop(self, stop_script: bool = False) -> None:
         """停止当前执行后端；自定义程序只通过专用配方请求停止。"""
         self.request_impedance_stop()
-        backend = self._admittance
-        if backend is not None and backend.active:
-            backend.request_stop()
         with self._lifecycle_lock:
             if self._impedance is not None and self._impedance.active:
                 self._impedance.stop()
-            backend = self._admittance
-            if backend is not None and backend.active:
-                try:
-                    backend.stop()
-                except RuntimeError:
-                    if not backend.needs_external_stop_confirmation() or not self._confirm_admittance_stopped(backend):
-                        raise
             if self._ordinary_connected:
                 self._stop_ordinary(stop_script=stop_script)
 
-    def _confirm_admittance_stopped(self, backend: AdmittanceProcess) -> bool:
-        """专用通信故障时，用原只读连接的连续新鲜反馈确认程序退出。"""
-        if not self.rtde_r.isConnected():
-            return False
-        first_timestamp = float(self.rtde_r.getTimestamp())
-        deadline = time.monotonic() + min(0.5, backend.parameters["ADMITTANCE_STOP_TIMEOUT_S"])
-        stopped_since = None
-        last_timestamp = first_timestamp
-        while time.monotonic() < deadline:
-            if not self.rtde_r.isConnected():
-                return False
-            timestamp = float(self.rtde_r.getTimestamp())
-            if timestamp > last_timestamp:
-                last_timestamp = timestamp
-                stopped = (
-                    self.rtde_r.getRuntimeState() == 1
-                    and max(abs(v) for v in self.rtde_r.getActualQd())
-                    <= admittance_config.stop_speed_limit(backend.parameters)
-                )
-                if stopped:
-                    if stopped_since is None:
-                        stopped_since = time.monotonic()
-                    elif time.monotonic() - stopped_since >= 0.05:
-                        backend.confirm_external_stop({
-                            "timestamp": timestamp, "runtime_state": 1,
-                            "actual_q": list(self.rtde_r.getActualQ()),
-                            "actual_qd": list(self.rtde_r.getActualQd()),
-                            "actual_TCP_pose": list(self.rtde_r.getActualTCPPose()),
-                        })
-                        return True
-                else:
-                    stopped_since = None
-            time.sleep(0.01)
-        return False
 
     def _stop_ordinary(self, stop_script: bool = False) -> None:
         """
@@ -570,8 +449,6 @@ class URRTDEController:
         """启动、运行和未确认停止期间，当前后端仍占有控制权。"""
         if self._impedance is not None and self._impedance.active:
             return True
-        if self._admittance is not None and self._admittance.active:
-            return True
         return self._thread is not None and self._thread.is_alive()
 
     def shutdown(self) -> None:
@@ -581,16 +458,11 @@ class URRTDEController:
         调用后，这个对象不建议再 start()。
         """
         self.request_impedance_stop()
-        backend = self._admittance
-        if backend is not None and backend.active:
-            backend.request_stop()
         with self._lifecycle_lock:
             if self._is_shutdown:
                 return
 
             self.stop(stop_script=True)
-            if self._admittance is not None:
-                self._admittance.close()
             if self._impedance is not None:
                 self._impedance.close()
             self.stop_raw_torque_stream()
@@ -639,10 +511,9 @@ class URRTDEController:
                 关节限速。
                 可以是一个标量，例如 0.5，表示每个关节最大 0.5 rad/s；
                 也可以是长度 6 的列表，例如 [0.5, 0.5, 0.4, 0.8, 0.8, 1.0]。
-                导纳期间采用本轮配置中的名义与最终速度限制。
             source_seq:
                 主端原始帧身份；相同缓存重复提交必须保留同一序号。
-                导纳停止后的主端帧不会自动恢复普通运动，需要先显式 start()。
+                阻抗停止后的主端帧不会自动恢复普通运动，需要先显式 start()。
         """
         q = self._parse_vec6(q, "q")
         new_dq_max = self._parse_dq_max(dq_max) if dq_max is not None else None
@@ -650,13 +521,7 @@ class URRTDEController:
         with self._lifecycle_lock:
             if self._impedance is not None and (self._impedance.active or (not self._ordinary_connected and source_seq is not None)):
                 raise RuntimeError('阻抗目标必须使用独立接口；停止后不自动恢复 UDP 跟随')
-            backend = self._admittance
-            if backend is not None and backend.active:
-                backend.submit_reference(q, source_seq=source_seq, udp_identity=udp_identity)
-            else:
-                if backend is not None and not self._ordinary_connected and source_seq is not None:
-                    raise RuntimeError("本轮导纳已结束，主端新帧不能自动恢复运动，请先调用 start()")
-                self._ensure_started_for_command()
+            self._ensure_started_for_command()
             with self._lock:
                 self._target_q = q.copy()
                 self._target_tcp_pose = None
@@ -1089,7 +954,7 @@ class URRTDEController:
         调用时机器人端的 RTDE 控制脚本需处于运行状态。
         """
         if not self._ordinary_connected:
-            raise RuntimeError("原控制通道已经退出；导纳力反馈请读取 get_status()['admittance']")
+            raise RuntimeError("普通控制通道已经退出；阻抗力反馈请读取 get_compensated_torque_snapshot()")
         with self._rtde_c_lock:
             return np.asarray(self.rtde_c.getJointTorques(), dtype=float)
 
@@ -1122,22 +987,6 @@ class URRTDEController:
         with self._lifecycle_lock:
             if self._impedance is not None and self._impedance.active:
                 return self._impedance.get_feedback_snapshot("measured")
-            if self._admittance is not None and self._admittance.active:
-                state = self._admittance.get_load_status()
-                load = state["load"]
-                # 导纳已经调用 get_joint_torques；直接读取其偏置扣除之前的完整载荷页。
-                # 法兰映射输入不是 UR 补偿关节力矩，停止页或过期页也不作为当前测量。
-                if (not state["lifecycle_valid"] or state["phase"] >= 3 or load is None
-                        or load["load_source"] != "joint_torque"
-                        or time.monotonic() - load["received_monotonic_s"] > .5):
-                    return None
-                return {
-                    "source": "admittance_load_page", "values_nm": list(load["input_raw_nm"]),
-                    "robot_timestamp_s": load["robot_timestamp_s"],
-                    "sample_time_s": load["sample_time_s"], "run_id": load["run_id"],
-                    "model_sample_seq": load["model_sample_seq"], "page_seq": load["page_seq"],
-                    "received_monotonic_s": load["received_monotonic_s"], "t_tau_us": load["t_tau_us"],
-                }
             if not self._ordinary_connected:
                 return None
             with self._rtde_c_lock:
@@ -1173,8 +1022,6 @@ class URRTDEController:
             status = backend.get_status()
             bundle = backend.get_feedback_bundle()
             events.extend((status.get("udp_applied"), bundle["applied"]))
-        if self._admittance is not None:
-            events.append(self._admittance.get_status().get("udp_applied"))
         event = max((item for item in events if item is not None),
                     key=lambda item: item["t_apply_us"], default=None)
         if status is not None and status["active"]:
@@ -1256,8 +1103,6 @@ class URRTDEController:
 
     def get_status(self) -> dict:
         """读取控制器内部状态。"""
-        backend = self._admittance
-        admittance = backend.get_status() if backend is not None else idle_admittance_status()
         running = self.is_running()
         with self._lock:
             status = {
@@ -1278,7 +1123,6 @@ class URRTDEController:
                 "last_servo_time": self._last_servo_time,
                 "is_running": running,
                 "running": running,
-                "admittance": admittance,
                 "impedance": self.get_impedance_status(),
                 "control_owner": self.control_owner,
                 "joint_position_limit": self._joint_position_limit.tolist(),
@@ -1289,16 +1133,6 @@ class URRTDEController:
                 "speed_watchdog_deadline": self._speed_watchdog_deadline,
                 "last_speed_command_kind": self._last_speed_command_kind,
             }
-        if backend is not None and not self._ordinary_connected and self._last_custom_backend == 'admittance':
-            status["last_error"] = admittance["last_error"]
-            status["target_reached"] = admittance["stopped_confirmed"]
-            for name, source in (("last_actual_q", "actual_q"), ("last_commanded_q", "q_cmd"),
-                                 ("last_actual_tcp_pose", "actual_TCP_pose")):
-                if admittance[source] is not None:
-                    status[name] = np.asarray(admittance[source], dtype=float)
-            target = admittance["q_master"] if backend.reference_source == "teleop" else admittance["q_nom"]
-            status["last_target_q"] = None if target is None else np.asarray(target, dtype=float)
-            status["loop_count"] = admittance["cycle_count"]
         impedance = status['impedance']
         if self._last_custom_backend == 'impedance' and not self._ordinary_connected:
             status['last_error'] = impedance['last_error']
@@ -1652,11 +1486,9 @@ class URRTDEController:
             raise RuntimeError(f"Failed to start URRTDEController: {self.get_status()['last_error']}")
 
     def _require_ordinary_motion(self) -> None:
-        """当前导纳确认停止之前，不接受普通运动或旧脚本查询。"""
+        """当前阻抗确认停止之前，不接受普通运动或旧脚本查询。"""
         if self._impedance is not None and self._impedance.active:
             raise RuntimeError("阻抗仍占有控制权，请先停止并等待确认")
-        if self._admittance is not None and self._admittance.active:
-            raise RuntimeError("导纳仍占有控制权，请先停止并等待确认")
 
     def _restore_ordinary_connection(self) -> None:
         """下一次显式普通运动才重新申请寄存器并上传原控制脚本。"""
