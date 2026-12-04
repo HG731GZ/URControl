@@ -98,13 +98,13 @@ python -m tools.diagnostics.udp_diagnostic --mode normal --duration 120
 
 各类样本本来异步，包内不强行伪装成同一采样时刻。一个反馈帧将选中的值/原时间、最近采用事件及四元回显冻结后发送；重复发缓存时沿用原时间。最近采用事件保持至下一次成功采用，即使其间只保持同一目标。接收、主进程队列、IPC 或控制提交前被新目标覆盖的命令都不更新采用快照。
 
-本轮 `t_apply_us` 明确是 PC 提交成功边界。已有阻抗 `records.jsonl/adoption` 仍记录机器人寄存器回报首次可见时刻，但 500 Hz 回报只能看到最新采纳身份，不能承诺重建机器人固件内所有采纳过程。当前常规运行只保留最近一次 PC 采用快照用于反馈，不保存完整 UDP 采用轨迹；需要后续响应辨识时须另行安排数据采集。接口提交成功不代表机械关节已经到达目标。
+本轮 `t_apply_us` 明确是 PC 提交成功边界。阻抗 `adoption.csv` 记录机器人寄存器回报首次可见时刻，但 500 Hz 回报只能看到最新采纳身份，不能承诺重建机器人固件内所有采纳过程。当前常规运行只保留最近一次 PC 采用快照用于反馈，不保存完整 UDP 采用轨迹；需要后续响应辨识时须另行安排数据采集。接口提交成功不代表机械关节已经到达目标。
 
 ## 4. 后台日志与离线核对
 
-只有 `tools/diagnostics/udp_diagnostic.py`（network 或无驱动 normal 模式）创建 `logs/udp/<启动时间与进程号>/`，保存端点、模式、时钟边界和 `events_<pid>_<创建时刻>.jsonl`。它显式开启工程 `RecordWriter` 后台写盘，退出后保存 `.summary.json`；检查 `log_complete`、`log_dropped`、`log_error`。不再使用 `UR_UDP_LOG_DIR` 环境变量，不向控制子进程传播写盘配置。
+只有 `tools/diagnostics/udp_diagnostic.py`（network 或无驱动 normal 模式）创建 `logs/udp/<启动时间与进程号>/`，保存端点、模式、时钟边界及 `events_<pid>_<创建时刻>/events.csv`。它显式开启工程 `RecordWriter` 后台写盘，退出后在该进程目录保存 `summary.json`；检查 `log_complete`、`log_dropped`、`log_error`。事件 CSV 的 `record_seq` 和 `record_host_monotonic_s` 保留记录身份与主机时间，`kind` 为事件类型，`payload_json` 为完整详情。不再使用 `UR_UDP_LOG_DIR` 环境变量，不向控制子进程传播写盘配置。
 
-`main.py`、实时状态进程及控制进程不启动 UDP 写盘器；普通跟随不写 `servo_target`，源缓存不另写 `sample_qdq/sample_tau/sample_ddq`。遥操作阻抗的 `source_timing.jsonl` 只保留控制适配器提交记录，不再保存 `udp_receive/udp_publish` 或内核收包时间。既有阻抗、独立遥测及用户采集日志按各自原流程运行。
+`main.py`、实时状态进程及控制进程不启动 UDP 写盘器；普通跟随不写 `servo_target`，源缓存不另写 `sample_qdq/sample_tau/sample_ddq`。遥操作阻抗的 `source_timing/adapter_submit.csv` 只保留控制适配器提交记录，不再保存 `udp_receive/udp_publish` 或内核收包时间。阻抗和独立遥测按类型写 CSV，用户采集日志沿用原流程。
 
 主要事件：
 

@@ -8,7 +8,7 @@ import signal
 import time
 
 from UR_Utils.robot_state_probe import read_robot_state, require_stopped
-from UR_Utils.impedance_config import snapshot, validate
+from UR_Utils.impedance_config import snapshot, validate, reference_motion_limits
 from UR_Utils.impedance_process import ImpedanceProcess
 from UR_Utils.impedance_step import JointStep
 from UR_Utils.impedance_trajectory import JointTrajectory, generate_axis_tuning
@@ -17,8 +17,9 @@ from UR_Utils.impedance_trajectory import JointTrajectory, generate_axis_tuning
 def generate_move(anchor, axis, target, speed, config):
     """以五次平滑曲线移动到固定工作区内的一个位置，供人工回位使用。"""
     distance = target - anchor[axis]
-    speed = min(speed, config["REF_MAX_QD_RAD_S"][axis] * 0.85)
-    acceleration = config["REF_MAX_QDD_RAD_S2"][axis] * 0.85
+    vmax, amax = reference_motion_limits(config, "trajectory")
+    speed = min(speed, vmax[axis] * 0.85)
+    acceleration = amax[axis] * 0.85
     duration = max(1.875 * abs(distance) / speed,
                    math.sqrt((10 / math.sqrt(3)) * abs(distance) / acceleration), 0.1)
     count = math.ceil(duration * 100)
@@ -95,8 +96,6 @@ def main():
         cfg["VISCOUS_SCALE"][axis] = args.viscous_scale
     if args.coulomb_scale is not None:
         cfg["COULOMB_SCALE"][axis] = args.coulomb_scale
-    cfg["ENVELOPE_RAD"] = [0.02] * 6
-    cfg["ENVELOPE_RAD"][axis] = remaining
     cfg["ACTUAL_MAX_QD_RAD_S"] = [0.08] * 6
     cfg["ACTUAL_MAX_QD_RAD_S"][axis] = args.actual_speed_limit
     cfg["STOP_ACCEL_RAD_S2"] = args.stop_acceleration
@@ -106,7 +105,14 @@ def main():
     if args.reference_speed_limit is not None:
         cfg["REF_MAX_QD_RAD_S"][axis] = args.reference_speed_limit
     cfg["REF_MAX_QDD_RAD_S2"][axis] = args.acceleration
-    cfg = validate(cfg)
+    if args.mode != "step":
+        # 连续轨迹复用遥操作模型；静止轴的追赶速度也须低于本轮实际速度阈值。
+        cfg["TELEOP_FOLLOW_V_RAD_S"][axis] = cfg["REF_MAX_QD_RAD_S"][axis]
+        cfg["TELEOP_FOLLOW_A_RAD_S2"][axis] = args.acceleration
+        for joint in range(6):
+            if joint != axis:
+                cfg["TELEOP_FOLLOW_V_RAD_S"][joint] = cfg["ACTUAL_MAX_QD_RAD_S"][joint] * 0.85
+    cfg = validate(cfg, reference_source="step" if args.mode == "step" else "trajectory")
     if args.mode == "step":
         reference = JointStep(tuple(q), axis, center[axis] + args.target_offset - q[axis], hold_s=args.hold)
     elif args.mode == "move":
@@ -137,7 +143,7 @@ def main():
                       "UR黏性补偿比例": cfg["VISCOUS_SCALE"][axis],
                       "UR库仑补偿比例": cfg["COULOMB_SCALE"][axis],
                       "实际速度守卫": cfg["ACTUAL_MAX_QD_RAD_S"][axis],
-                      "本轮包络": remaining}, ensure_ascii=False), flush=True)
+                      "目标轴工作区余量": remaining}, ensure_ascii=False), flush=True)
     backend.start()
     previous = None
     planned_stop = False
@@ -151,6 +157,12 @@ def main():
             if previous == "STOP_UNCONFIRMED":
                 break
             sample = status.get("sample")
+            # 此人工入口的现场工作区由调用参数明确指定，不再写入通用阻抗参数。
+            if sample is not None and not backend.stop_requested:
+                actual = sample['q_actual']
+                if (abs(actual[axis] - center[axis]) > args.workspace_radius - braking - .005
+                        or any(abs(a - b) > .02 for j, (a, b) in enumerate(zip(actual, center)) if j != axis)):
+                    backend.request_stop("实测位置超出本次人工联调确认的工作区")
             if (args.stop_at_speed is not None and not planned_stop and sample is not None
                     and abs(sample["qd_actual"][axis]) >= args.stop_at_speed):
                 planned_stop = True

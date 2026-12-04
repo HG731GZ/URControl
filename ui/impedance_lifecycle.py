@@ -219,12 +219,14 @@ class ImpedanceIntegration:
             _, reason = self._teleop_conditions(snapshot, state)
         if reason:
             self._start_failed(origin, reason)
-            return
+            return False
         try:
             if origin == 'tuning':
                 self.impedance_parameters.draft = deepcopy(kwargs['config'])
                 self.impedance_parameters.apply()
             config = self.impedance_parameters.freeze()
+            if origin == 'no_load':
+                kwargs['trajectory'].bind(state.q_actual, config, kwargs['play_hz'])
             kwargs = dict(kwargs, config=config, parameter_revision=self.impedance_parameters.effective_revision)
             if origin == 'teleop':
                 kwargs['initial_reference'] = master_target(snapshot, config)
@@ -232,7 +234,7 @@ class ImpedanceIntegration:
                 kwargs['source_started'] = lambda backend: self._start_udp_adapter(backend, event_seq)
         except ValueError as exc:
             self._start_failed(origin, str(exc))
-            return
+            return False
         self._impedance_event = threading.Event()
         kwargs['stop_event'] = self._impedance_event
         self.udp_control_timer.stop()
@@ -246,6 +248,7 @@ class ImpedanceIntegration:
             self._teleop_result = '正在准备遥操作，从实际位置连续追赶最新目标'
         self._launch_impedance_worker('start', kwargs)
         self.refresh_impedance()
+        return True
 
     def _start_udp_adapter(self, backend, control_event_seq):
         """在后台交接中续供来源，覆盖 PREPARING/ARMED 阶段。"""
@@ -259,6 +262,9 @@ class ImpedanceIntegration:
             self.append_message('阻抗启动失败：' + message)
         if origin == 'tuning' and self.impedance_tuning_window:
             self.impedance_tuning_window.start_failed(message)
+        if origin == 'no_load':
+            self._trajectory_start_error = message
+            self.label_TrajectoryStatus.setText('阻抗启动失败：' + message)
 
     def _launch_impedance_worker(self, operation, kwargs=None):
         worker = ImpedanceWorker(self.rtde_controller, operation, kwargs, self)
@@ -351,6 +357,8 @@ class ImpedanceIntegration:
         if self._impedance_owned and not status['active'] and self._impedance_worker is None:
             self._impedance_owned = False
             self.control_source = 'idle'
+            if self._impedance_origin == 'no_load':
+                self.set_joint_targets_readonly(False)
             if self._impedance_runs and self._impedance_runs[-1].get('run_id') == status.get('run_id'):
                 self._impedance_runs[-1]['final_status'] = status
                 self.collector.update_metadata({'impedance_runs': self._impedance_runs})
@@ -419,5 +427,6 @@ class ImpedanceIntegration:
             entry_text = '遥操作阻抗'
         self.pushButton_TeleopImpedance.setText(entry_text)
         self.pushButton_TeleopImpedance.setToolTip('关闭子窗口仅隐藏，控制继续。' + self._teleop_result)
-        other_hidden = owned and not teleop_active and (self.impedance_window is None or not self.impedance_window.isVisible())
+        other_hidden = (owned and not teleop_active and self._impedance_origin != 'no_load'
+                        and (self.impedance_window is None or not self.impedance_window.isVisible()))
         self.pushButton_Impedance.setText('阻抗运行中（窗口已隐藏）' if other_hidden else '关节阻抗')

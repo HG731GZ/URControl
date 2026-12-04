@@ -30,7 +30,7 @@ def open_events(directory):
     global _writer
     with _lock:
         if _writer is None:
-            path = Path(directory) / f"events_{os.getpid()}_{time.monotonic_ns()}.jsonl"
+            path = Path(directory) / f"events_{os.getpid()}_{time.monotonic_ns()}"
             _writer = RecordWriter(path)
 
 
@@ -54,7 +54,7 @@ def close_events():
         writer, _writer = _writer, None
     if writer is not None:
         result = writer.finish()
-        writer.path.with_suffix(".summary.json").write_text(
+        (writer.path / "summary.json").write_text(
             json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
 
 

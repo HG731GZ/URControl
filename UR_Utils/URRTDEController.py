@@ -16,6 +16,7 @@ from UR_Utils.URRTDETorqueClient import URRTDETorqueClient
 from UR_Utils.URUdpClient import TeleopState
 from UR_Utils.impedance_process import ImpedanceProcess
 from UR_Utils.URImpedanceController import idle_impedance_status
+from UR_Utils.servo_trajectory import ServoTrajectoryPlayer, idle_servo_trajectory_status
 from UR_Utils.ur_pose_math import (
     apply_pose_delta,
     is_pose_reached,
@@ -191,6 +192,7 @@ class URRTDEController:
         self._last_speed_command_kind: Optional[str] = None
         self._direct_motion_kind: Optional[str] = None
         self._impedance = None
+        self._servo_trajectory = None
         self._last_custom_backend = None
         self._ordinary_connected = True
 
@@ -224,8 +226,7 @@ class URRTDEController:
         with self._lifecycle_lock:
             if self._is_shutdown:
                 raise RuntimeError("Controller has been shutdown. Please create a new object.")
-            if self._impedance is not None and self._impedance.active:
-                raise RuntimeError("阻抗仍占有控制权，请先停止并等待确认")
+            self._require_ordinary_motion()
             self._restore_ordinary_connection()
 
             self._cancel_speed_watchdog()
@@ -317,7 +318,30 @@ class URRTDEController:
     def control_owner(self):
         if self._impedance is not None and self._impedance.active:
             return 'impedance'
+        if self._servo_trajectory is not None and self._servo_trajectory.active:
+            return 'trajectory_servoj'
         return 'ordinary'
+
+    def play_servo_trajectory(self, trajectory, config, stop_event, *, play_hz):
+        """由界面工作线程调用；整个播放周期不使用 Qt 定时器。"""
+        with self._lifecycle_lock:
+            if self._is_shutdown:
+                raise RuntimeError('控制器已经关闭')
+            self._require_ordinary_motion()
+            trajectory.validate_playback(config, play_hz, reference_source="servoj")
+            self._restore_ordinary_connection()
+            self._stop_ordinary()
+            player = ServoTrajectoryPlayer(self, trajectory, config, stop_event, play_hz)
+            self._servo_trajectory = player
+        player.run()
+
+    def get_servo_trajectory_status(self):
+        return (idle_servo_trajectory_status() if self._servo_trajectory is None
+                else self._servo_trajectory.get_status())
+
+    def request_servo_trajectory_stop(self):
+        if self._servo_trajectory is not None and self._servo_trajectory.active:
+            self._servo_trajectory.request_stop()
 
     def start_impedance(self, reference_source='trajectory', *, config=None, trajectory=None,
                         play_hz=None, initial_reference=None, stop_event=None, log_directory=None,
@@ -367,7 +391,10 @@ class URRTDEController:
     def stop(self, stop_script: bool = False) -> None:
         """停止当前执行后端；自定义程序只通过专用配方请求停止。"""
         self.request_impedance_stop()
+        self.request_servo_trajectory_stop()
         with self._lifecycle_lock:
+            if self._servo_trajectory is not None and self._servo_trajectory.active:
+                self._servo_trajectory.stop()
             if self._impedance is not None and self._impedance.active:
                 self._impedance.stop()
             if self._ordinary_connected:
@@ -448,6 +475,8 @@ class URRTDEController:
     def is_running(self) -> bool:
         """启动、运行和未确认停止期间，当前后端仍占有控制权。"""
         if self._impedance is not None and self._impedance.active:
+            return True
+        if self._servo_trajectory is not None and self._servo_trajectory.active:
             return True
         return self._thread is not None and self._thread.is_alive()
 
@@ -935,6 +964,8 @@ class URRTDEController:
         with self._lifecycle_lock:
             if self._impedance is not None and self._impedance.active:
                 raise RuntimeError('阻抗占用时禁止改变速度滑条')
+            if self._servo_trajectory is not None and self._servo_trajectory.active:
+                raise RuntimeError('轨迹播放期间禁止改变速度滑条')
             ok = bool(self.rtde_io.setSpeedSlider(speed))
         if not ok:
             raise RuntimeError(f"setSpeedSlider({speed}) returned False")
@@ -987,6 +1018,10 @@ class URRTDEController:
         with self._lifecycle_lock:
             if self._impedance is not None and self._impedance.active:
                 return self._impedance.get_feedback_snapshot("measured")
+            # getJointTorques 与 servoJ 共用控制指令通道；播放期间留给 500 Hz 运动。
+            # 原始电流换算力矩仍可由独立的标准 RTDE 遥测连续记录。
+            if self._servo_trajectory is not None and self._servo_trajectory.active:
+                return None
             if not self._ordinary_connected:
                 return None
             with self._rtde_c_lock:
@@ -1124,6 +1159,7 @@ class URRTDEController:
                 "is_running": running,
                 "running": running,
                 "impedance": self.get_impedance_status(),
+                "servo_trajectory": self.get_servo_trajectory_status(),
                 "control_owner": self.control_owner,
                 "joint_position_limit": self._joint_position_limit.tolist(),
                 "use_safety_check": self.use_safety_check,
@@ -1489,6 +1525,8 @@ class URRTDEController:
         """当前阻抗确认停止之前，不接受普通运动或旧脚本查询。"""
         if self._impedance is not None and self._impedance.active:
             raise RuntimeError("阻抗仍占有控制权，请先停止并等待确认")
+        if self._servo_trajectory is not None and self._servo_trajectory.active:
+            raise RuntimeError("轨迹仍占有控制权，请先停止并等待确认")
 
     def _restore_ordinary_connection(self) -> None:
         """下一次显式普通运动才重新申请寄存器并上传原控制脚本。"""

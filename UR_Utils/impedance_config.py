@@ -9,7 +9,7 @@ from UR_Utils.impedance_telemetry import VERSION as REGISTER_PROTOCOL_VERSION
 
 POSITION_FOLLOW = "rate_limited_position"
 POSITION_VELOCITY = "critically_damped_position_velocity"
-PRESET_VERSION = 4
+PRESET_VERSION = 5
 
 DEFAULTS = {
     "JOINT_K": [1200.0, 1200, 1200, 600, 600, 600],
@@ -24,7 +24,6 @@ DEFAULTS = {
     "TELEOP_FOLLOW_T_S": [0.08, 0.10, 0.08, 0.05, 0.05, 0.05],
     "REF_MAX_QDD_RAD_S2": [30.0, 30.0, 30.0, 60.0, 60.0, 60.0],
     "JOINT_POSITION_LIMIT_RAD": [6.283185307179586, 6.283185307179586, 6.283185307179586, 6.283185307179586, 6.283185307179586, 6.283185307179586],
-    "ENVELOPE_RAD": [0.22, 0.22, 0.22, 0.22, 0.22, 0.22],
     "ACTUAL_MAX_QD_RAD_S": [1.2, 1.2, 1.2, 1.2, 1.2, 1.2],
     "VISCOUS_SCALE": [1.0] * 6,
     "COULOMB_SCALE": [0.8, 0.8, 0.8, 1.0, 1.0, 1.0],
@@ -59,6 +58,15 @@ def teleop_work_speed_limits(cfg):
     return cfg["REF_MAX_QD_RAD_S"]
 
 
+def reference_motion_limits(cfg, reference_source):
+    """连续文件轨迹与主端共用遥操作参考限值；servoJ 和阶跃使用通用参数。"""
+    if reference_source in ("teleop", "trajectory"):
+        acceleration = (cfg["TELEOP_FOLLOW_A_RAD_S2"]
+                        if cfg["TELEOP_REF_MODE"] == POSITION_FOLLOW else cfg["REF_MAX_QDD_RAD_S2"])
+        return teleop_work_speed_limits(cfg), acceleration
+    return cfg["REF_MAX_QD_RAD_S"], cfg["REF_MAX_QDD_RAD_S2"]
+
+
 def validate(config=None, *, reference_source=None):
     cfg = snapshot() if config is None else deepcopy(config)
     if set(cfg) != set(DEFAULTS):
@@ -83,7 +91,7 @@ def validate(config=None, *, reference_source=None):
                 raise ValueError(f"{key} 不合法")
     if any(not 0.01 <= x <= 60 for x in cfg["TELEOP_REF_OMEGA_RAD_S"]):
         raise ValueError("遥操作参考带宽应在 0.01～60 rad/s 范围内")
-    if reference_source == "teleop":
+    if reference_source in ("teleop", "trajectory"):
         limits = zip(teleop_work_speed_limits(cfg), cfg["ACTUAL_MAX_QD_RAD_S"])
         for axis, (work, stop) in enumerate(limits, 1):
             if work >= stop:
@@ -100,15 +108,17 @@ def validate(config=None, *, reference_source=None):
 
 def read_preset(data):
     version = data.get("schema_version")
-    if data.get("record_type") != "joint_impedance_preset" or version not in (2, 3, PRESET_VERSION):
-        raise ValueError("需要 joint_impedance_preset v2、v3 或 v4 预设")
+    if data.get("record_type") != "joint_impedance_preset" or version not in (2, 3, 4, PRESET_VERSION):
+        raise ValueError("需要 joint_impedance_preset v2～v5 预设")
     return read_saved_parameters(data["parameters"], version)
 
 
 def read_saved_parameters(cfg, version=None):
     """读取预设或播放入口的参数快照，旧文件保留原有的参考模式与各轴调参值。"""
     if version != PRESET_VERSION:
-        cfg = {key: value for key, value in cfg.items() if key != "MAX_SOURCE_STEP_RAD"}
+        # 旧版预设的相对包络和来源步长字段已退出控制契约。
+        cfg = {key: value for key, value in cfg.items()
+               if key not in ("MAX_SOURCE_STEP_RAD", "ENVELOPE_RAD")}
     if version == 2 or (version is None and "TELEOP_REF_MODE" not in cfg):
         added = {k for k in DEFAULTS if k.startswith("TELEOP_FOLLOW_") or k == "TELEOP_REF_MODE"}
         if set(cfg) != DEFAULTS.keys() - added:
@@ -121,7 +131,9 @@ def render_script(config, run_id, reference_source="trajectory"):
     if reference_source not in ("teleop", "trajectory", "step"):
         raise ValueError("未知阻抗目标源")
     cfg = validate(config, reference_source=reference_source)
-    follow = reference_source == "teleop" and cfg["TELEOP_REF_MODE"] == POSITION_FOLLOW
+    teleop_control = reference_source in ("teleop", "trajectory")
+    follow = teleop_control and cfg["TELEOP_REF_MODE"] == POSITION_FOLLOW
+    vmax, amax = reference_motion_limits(cfg, reference_source)
     script = (
         Path(__file__)
         .with_name("scripts")
@@ -132,8 +144,8 @@ def render_script(config, run_id, reference_source="trajectory"):
         cfg,
         REGISTER_PROTOCOL_VERSION=REGISTER_PROTOCOL_VERSION,
         POSITION_FOLLOW=follow,
-        VMAX=teleop_work_speed_limits(cfg) if reference_source == "teleop" else cfg["REF_MAX_QD_RAD_S"],
-        AMAX=cfg["TELEOP_FOLLOW_A_RAD_S2"] if follow else cfg["REF_MAX_QDD_RAD_S2"],
+        VMAX=vmax,
+        AMAX=amax,
     )
     constants["FOLLOW_T_EFF"] = [max(t, 2*v/a) for t, v, a in zip(
         cfg["TELEOP_FOLLOW_T_S"], cfg["TELEOP_FOLLOW_V_RAD_S"], cfg["TELEOP_FOLLOW_A_RAD_S2"])]
@@ -141,7 +153,8 @@ def render_script(config, run_id, reference_source="trajectory"):
         script = script.replace("{{" + key + "}}", str(value))
     script = script.replace("{{RUN_ID}}", str(int(run_id)))
     script = script.replace("{{DIRECT_STEP}}", str(reference_source == "step"))
-    script = script.replace("{{TELEOP}}", str(reference_source == "teleop"))
+    script = script.replace("{{TELEOP_CONTROL}}", str(teleop_control))
+    script = script.replace("{{UDP_SOURCE}}", str(reference_source == "teleop"))
     if "{{" in script:
         raise ValueError("脚本包含未替换的参数")
     # 展开固定六轴循环，使 URScript 指令计算保持在 2 ms 周期内。

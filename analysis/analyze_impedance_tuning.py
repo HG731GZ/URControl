@@ -5,6 +5,8 @@ from pathlib import Path
 
 import numpy as np
 
+from recording.csv_records import read_records
+
 POSITION_TOLERANCE_RAD = float(np.deg2rad(0.2))
 TRACKING_RMS_TOLERANCE_DEG = (0.2, 0.2, 0.2, 0.5, 0.5, 0.5)
 
@@ -14,13 +16,10 @@ def analyze(directory, axis=0):
     metadata = json.loads((directory / "metadata.json").read_text())
     summary = json.loads((directory / "summary.json").read_text())
     samples, standard, references, seen = [], [], {}, set()
-    for line in (directory / "records.jsonl").open():
-        row = json.loads(line)
+    for row in read_records(directory, ("reference", "sample")):
         p = row["payload"]
         if row["kind"] == "reference":
             references[p["reference_seq"]] = p
-        elif row["kind"] == "standard":
-            standard.append(p)
         elif row["kind"] == "sample":
             identity = p["run_id"], p["cycle_seq"]
             if identity[0] == metadata["run_id"] and identity not in seen and p["phase"] in ("RUNNING", "ENDING"):
@@ -28,6 +27,19 @@ def analyze(directory, axis=0):
                 samples.append(p)
     if not samples:
         raise ValueError("没有有效运行样本")
+    telemetry_complete = True
+    telemetry_dropped = 0
+    if "log_layout" in metadata:
+        if metadata["log_layout"]["version"] != 3:
+            raise ValueError("不支持的日志目录结构版本")
+        # 轨迹标准状态只从独立遥测 CSV 读取，不再读取旧 JSONL。
+        telemetry_directory = directory / metadata["log_layout"]["telemetry_directory"]
+        standard = [row["payload"]["raw"] for row in
+                    read_records(telemetry_directory, ("robot_telemetry",), telemetry=True)]
+        telemetry_complete = summary["automatic_telemetry"]["complete"]
+        telemetry_dropped = summary["automatic_telemetry"]["dropped_count"]
+    else:
+        standard = [row["payload"] for row in read_records(directory, ("standard",))]
     t = np.array([s["sample_time_s"] for s in samples])
     t -= t[0]
     q = np.array([s["q_actual"][axis] for s in samples])
@@ -48,7 +60,9 @@ def analyze(directory, axis=0):
         "duration_s": float(t[-1]), "stopped_confirmed": summary["stopped_confirmed"],
         "completed_schedule": bool(summary.get("completed_trajectory")),
         "last_error": summary.get("last_error"), "stop_error": summary.get("stop_error"),
-        "log_complete": summary["log_complete"], "log_dropped": summary["log_dropped"],
+        "log_complete": summary["log_complete"] and telemetry_complete,
+        "log_dropped": summary["log_dropped"] + telemetry_dropped,
+        "control_log_complete": summary["log_complete"], "telemetry_complete": telemetry_complete,
         "reference_rmse_rad": float(np.sqrt(np.mean(error ** 2))),
         "source_rmse_rad": float(np.sqrt(np.mean((source - q) ** 2))),
         "source_peak_error_rad": float(np.max(np.abs(source - q))),

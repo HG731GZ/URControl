@@ -167,6 +167,80 @@
      </widget>
     </item>
     <item>
+     <widget class="QGroupBox" name="groupBox_Trajectory">
+      <property name="title"><string>单关节无负载轨迹</string></property>
+      <layout class="QGridLayout" name="gridLayout_Trajectory">
+       <item row="0" column="0">
+        <widget class="QLabel" name="label_TrajectoryFile"><property name="text"><string>轨迹文件</string></property></widget>
+       </item>
+       <item row="0" column="1" colspan="2">
+        <widget class="QComboBox" name="comboBox_TrajectoryFile">
+         <property name="sizePolicy"><sizepolicy hsizetype="Expanding" vsizetype="Fixed"><horstretch>1</horstretch><verstretch>0</verstretch></sizepolicy></property>
+         <property name="toolTip"><string>默认读取 trajectories/no_load_500hz 下的 CSV；使用文件的绝对角度和原始时间轴。</string></property>
+        </widget>
+       </item>
+       <item row="0" column="3">
+        <widget class="QPushButton" name="pushButton_TrajectoryLoad"><property name="text"><string>加载 CSV…</string></property></widget>
+       </item>
+       <item row="0" column="4">
+        <widget class="QComboBox" name="comboBox_TrajectoryMode">
+         <item><property name="text"><string>RTDE servoJ</string></property></item>
+         <item><property name="text"><string>遥操作阻抗</string></property></item>
+         <property name="toolTip"><string>阻抗播放复用已应用的遥操作参考模型和力矩计算，目标由文件插值提供。播放频率决定轨迹推进速度，控制节拍保持原设置；运行前要求静止、位于起点且速度滑条为 100%。</string></property>
+        </widget>
+       </item>
+       <item row="1" column="0">
+        <widget class="QPushButton" name="pushButton_TrajectoryMoveStart">
+         <property name="text"><string>移到轨迹起点</string></property>
+         <property name="enabled"><bool>false</bool></property>
+         <property name="toolTip"><string>通过 RTDE 控制脚本执行低速 moveJ 到文件第一行。定位完成不会自动播放；确认机械臂稳定后，再点击开始播放。</string></property>
+        </widget>
+       </item>
+       <item row="1" column="1">
+        <widget class="QPushButton" name="pushButton_TrajectoryStart"><property name="text"><string>开始播放</string></property><property name="enabled"><bool>false</bool></property><property name="toolTip"><string>请先确认机械臂已在轨迹起点稳定，再手动开始播放。</string></property></widget>
+       </item>
+       <item row="1" column="2">
+        <widget class="QPushButton" name="pushButton_TrajectoryStop"><property name="text"><string>停止播放</string></property><property name="enabled"><bool>false</bool></property></widget>
+       </item>
+       <item row="1" column="3">
+        <widget class="QPushButton" name="pushButton_TrajectoryParameters"><property name="text"><string>阻抗参数</string></property></widget>
+       </item>
+       <item row="1" column="4">
+        <widget class="QProgressBar" name="progressBar_Trajectory"><property name="value"><number>0</number></property><property name="format"><string>0.0 / 0.0 s</string></property></widget>
+       </item>
+       <item row="2" column="0">
+        <widget class="QLabel" name="label_TrajectoryPlayHz"><property name="text"><string>播放频率</string></property></widget>
+       </item>
+       <item row="2" column="1">
+        <widget class="QDoubleSpinBox" name="doubleSpinBox_TrajectoryPlayHz">
+         <property name="minimum"><double>0.1</double></property>
+         <property name="maximum"><double>10000.0</double></property>
+         <property name="decimals"><number>1</number></property>
+         <property name="singleStep"><double>50.0</double></property>
+         <property name="value"><double>500.0</double></property>
+         <property name="suffix"><string> Hz（行/秒）</string></property>
+         <property name="toolTip"><string>文件采样率为 500 Hz；播放 500 Hz 为原速，250 Hz 为半速。按时间插值取目标，不修改控制频率；超过运动速度或加速度限制时拒绝启动。</string></property>
+        </widget>
+       </item>
+       <item row="2" column="2" colspan="3">
+        <widget class="QLabel" name="label_TrajectoryTiming"><property name="text"><string>文件 500 Hz · 原速 1.00 倍 · 控制节拍保持原设置</string></property><property name="wordWrap"><bool>true</bool></property></widget>
+       </item>
+       <item row="3" column="0" colspan="5">
+        <widget class="QLabel" name="label_TrajectoryInfo"><property name="text"><string>尚未加载轨迹</string></property><property name="wordWrap"><bool>true</bool></property></widget>
+       </item>
+       <item row="4" column="0" colspan="5">
+        <widget class="QLabel" name="label_TrajectoryStatus"><property name="text"><string>选择轨迹、模式及播放频率 → 移到起点 → 确认稳定 → 开始播放。播放自动记录，结束自动保存。</string></property><property name="wordWrap"><bool>true</bool></property></widget>
+       </item>
+       <item row="5" column="0" colspan="4">
+        <widget class="QLabel" name="label_TrajectoryLog"><property name="text"><string>自动日志：等待开始播放</string></property><property name="wordWrap"><bool>true</bool></property><property name="textInteractionFlags"><set>Qt::TextSelectableByMouse</set></property></widget>
+       </item>
+       <item row="5" column="4">
+        <widget class="QPushButton" name="pushButton_TrajectoryOpenLog"><property name="text"><string>打开日志目录</string></property><property name="enabled"><bool>false</bool></property><property name="toolTip"><string>查看本轮轨迹副本、参数、控制日志、自动遥测和结束摘要。</string></property></widget>
+       </item>
+      </layout>
+     </widget>
+    </item>
+    <item>
      <widget class="QScrollArea" name="scrollArea_Classic">
       <property name="widgetResizable">
        <bool>true</bool>

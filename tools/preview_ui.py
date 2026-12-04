@@ -24,6 +24,9 @@ class PreviewWindow(QtWidgets.QMainWindow):
         self.ui.setupUi(self)
         self.display = WindowDisplayController(self, self.ui, self.settings)
         self._teleop_window = None
+        from ui.trajectory_playback import TrajectoryPanel
+        from ui.impedance_parameters import ImpedanceParameters
+        self.trajectory_panel = TrajectoryPanel(self.ui, ImpedanceParameters(), self)
         from UR_Utils.ur5e_visualizer import UR5eDualVisualizer
         self.robot_visualizer = UR5eDualVisualizer(
             str(Path(__file__).resolve().parents[1] / "UR_Utils/universal_robots_ur5e/ur5e.xml"),

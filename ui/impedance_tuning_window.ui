@@ -102,6 +102,7 @@
           </item>
           <item row="0" column="3">
            <widget class="QDoubleSpinBox" name="speedSpin">
+            <property name="toolTip"><string>平滑往返使用已选遥操作参考模型的速度和加速度限值；最大激励速度同时受实际速度停止阈值约束。</string></property>
             <property name="decimals">
              <number>3</number>
             </property>
@@ -349,6 +350,7 @@
           </item>
           <item row="3" column="1">
            <widget class="QComboBox" name="teleopModeCombo">
+            <property name="toolTip"><string>此参考模型同时用于主端遥操作、连续文件轨迹和平滑往返；单次阶跃直接切换位置参考。</string></property>
             <item><property name="text"><string>限速位置跟随</string></property></item>
             <item><property name="text"><string>同帧位置＋速度</string></property></item>
            </widget>

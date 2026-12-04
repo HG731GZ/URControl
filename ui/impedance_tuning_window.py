@@ -9,7 +9,7 @@ from PyQt5 import QtCore, QtWidgets
 from ui.trend_plot import TrendWidget
 from analysis.impedance_tuning_report import TuningReportWorker
 from ui.ui_impedance_tuning_window import Ui_ImpedanceTuningWindow
-from UR_Utils.impedance_config import POSITION_FOLLOW, POSITION_VELOCITY, validate, snapshot
+from UR_Utils.impedance_config import POSITION_FOLLOW, POSITION_VELOCITY, validate, snapshot, teleop_work_speed_limits
 from UR_Utils.impedance_trajectory import generate_axis_tuning
 from UR_Utils.impedance_step import JointStep
 
@@ -182,7 +182,7 @@ class ImpedanceTuningWindow(QtWidgets.QDialog):
 
     def _update_speed_limit(self):
         """激励速度同时满足参考上限和实际速度停止阈值的预算。"""
-        limit = min(self.config["REF_MAX_QD_RAD_S"][self.axis],
+        limit = min(teleop_work_speed_limits(self.config)[self.axis],
                     self.config["ACTUAL_MAX_QD_RAD_S"][self.axis]) * 0.85
         self.ui.speedSpin.setMaximum(math.degrees(limit))
 

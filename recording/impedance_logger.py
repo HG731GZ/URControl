@@ -1,4 +1,4 @@
-"""有界异步 JSONL，缺口和写盘异常不会伪装成完整记录。"""
+"""有界异步 CSV，缺口和写盘异常不会伪装成完整记录。"""
 
 import json
 from pathlib import Path
@@ -6,9 +6,11 @@ from queue import Queue, Full
 import threading
 import time
 
+from recording.csv_records import CONTROL_ENVELOPE, CSV_FORMAT, CsvRecordFiles
+
 
 class RecordWriter:
-    """控制进程和 UDP 接收进程各用独立的有界队列和文件。"""
+    """控制进程和 UDP 接收进程各用独立的有界队列和 CSV 目录。"""
 
     def __init__(self, path):
         self.path = Path(path)
@@ -17,6 +19,7 @@ class RecordWriter:
         self.dropped = 0
         self.error = None
         self.pending_gap = 0
+        self.sequence = 0
         self.thread = threading.Thread(target=self._write, daemon=True)
         self.thread.start()
 
@@ -27,16 +30,20 @@ class RecordWriter:
     def _enqueue(self, kind, payload):
         try:
             if self.pending_gap:
+                self.sequence += 1
                 self.queue.put_nowait(
                     {
+                        "seq": self.sequence,
                         "kind": "log_gap",
                         "host_monotonic_s": time.monotonic(),
                         "payload": {"dropped_count": self.pending_gap},
                     }
                 )
                 self.pending_gap = 0
+            self.sequence += 1
             self.queue.put_nowait(
-                {"kind": kind, "host_monotonic_s": time.monotonic(), "payload": payload}
+                {"seq": self.sequence, "kind": kind,
+                 "host_monotonic_s": time.monotonic(), "payload": payload}
             )
         except Full:
             self.dropped += 1
@@ -44,12 +51,12 @@ class RecordWriter:
 
     def _write(self):
         try:
-            with self.path.open("x") as f:
+            with CsvRecordFiles(self.path, CONTROL_ENVELOPE) as files:
                 while True:
                     row = self.queue.get()
                     if row is None:
                         break
-                    f.write(json.dumps(row, ensure_ascii=False) + "\n")
+                    files.write(row)
         except Exception as exc:
             self.error = str(exc)
 
@@ -71,9 +78,9 @@ class RecordWriter:
 class ImpedanceLogger(RecordWriter):
     def __init__(self, directory, metadata):
         self.directory = Path(directory)
-        self.metadata = metadata
+        self.metadata = {**metadata, "csv_format": CSV_FORMAT}
         self.update_context({})
-        super().__init__(self.directory / "records.jsonl")
+        super().__init__(self.directory)
 
     def update_context(self, context):
         self.metadata.update(context)
@@ -83,6 +90,12 @@ class ImpedanceLogger(RecordWriter):
 
     def finish(self, status):
         result = {**status, **super().finish()}
-        (self.directory / "summary.json").write_text(
-            json.dumps(result, ensure_ascii=False, indent=2)
-        )
+        try:
+            (self.directory / "summary.json").write_text(
+                json.dumps(result, ensure_ascii=False, indent=2)
+            )
+        except OSError as exc:
+            # 保存失败进入最终状态，不能把已确认的机械臂停止误报为运动停止失败。
+            result["log_error"] = f"结束摘要保存失败：{exc}"
+            result["log_complete"] = False
+        return result

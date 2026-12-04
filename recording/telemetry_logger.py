@@ -5,7 +5,6 @@ from __future__ import annotations
 from contextlib import ExitStack
 from datetime import datetime
 import json
-import math
 import os
 from pathlib import Path
 import platform
@@ -15,8 +14,10 @@ import sys
 import threading
 import time
 
+from recording.csv_records import CSV_FORMAT, TELEMETRY_ENVELOPE, CsvRecordFiles, json_value as _json_value
 
-LOG_SCHEMA_VERSION = 3
+
+LOG_SCHEMA_VERSION = 4
 
 
 def _timing_update(previous, started_wall, started_cpu, *, seq=None, kind=None):
@@ -44,27 +45,16 @@ def _timing_update(previous, started_wall, started_cpu, *, seq=None, kind=None):
     return result
 
 
-def _json_value(value):
-    """在写线程内保留异常数值的身份，以明确标记对象生成标准 JSON。"""
-    if isinstance(value, float) and not math.isfinite(value):
-        label = "NaN" if math.isnan(value) else ("Infinity" if value > 0 else "-Infinity")
-        return {"non_finite_float": label}
-    if isinstance(value, dict):
-        return {key: _json_value(item) for key, item in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_json_value(item) for item in value]
-    return value
-
-
 class TelemetryLogger:
     """每轮遥测使用一个实例；传入的字典及其子对象提交后不得再修改。"""
 
-    def __init__(self, base_dir=None, *, enabled=True, queue_capacity=8192):
+    def __init__(self, base_dir=None, *, enabled=True, queue_capacity=8192, embedded_compensation=False):
         if queue_capacity < 1:
             raise ValueError("遥测日志队列容量必须大于零")
         self.base_dir = (Path(__file__).resolve().parents[1] / "logs" / "telemetry"
                          if base_dir is None else Path(base_dir))
         self._enabled = bool(enabled)
+        self._embedded_compensation = embedded_compensation
         self._queue = Queue(maxsize=queue_capacity)
         self._lock = threading.Lock()
         self._stop_requested = threading.Event()
@@ -316,7 +306,7 @@ class TelemetryLogger:
             return {
                 "log_schema_version": LOG_SCHEMA_VERSION,
                 "run_id": self._run_id,
-                "format": "records.jsonl：每行一个 JSON 对象，kind 标识数据来源",
+                "format": CSV_FORMAT,
                 "started_at": self._started_local.isoformat(),
                 "started_wall_time_ns": self._started_wall_time_ns,
                 "started_monotonic_ns": self._started_monotonic_ns,
@@ -326,7 +316,7 @@ class TelemetryLogger:
                     "payload_timestamps": "原始来源时间，不等同于主机提交时间",
                 },
                 "non_finite_float_encoding": {
-                    "description": "原始非有限浮点数编码为单键对象，有限数值保持 JSON 数字，不以零替代",
+                    "description": "元数据和事件详情中的非有限浮点数编码为单键对象；数值 CSV 使用 nan/inf/-inf，不以零替代",
                     "key": "non_finite_float",
                     "values": ["NaN", "Infinity", "-Infinity"],
                 },
@@ -346,6 +336,7 @@ class TelemetryLogger:
                     "cpu_clock": "仅当前调用线程的 CPU 耗时；与墙钟之差不能单独证明 GIL 竞争",
                     "max_sample": "max_wall_cpu_s 与 max_wall_s 来自同一次操作，含单调起止时刻及可用的 seq/kind",
                     "queue": "有界队列仍使用 put_nowait；年龄为提交至出队的观测时间，高水位为入队后观测值",
+                    "csv": "serialize 统计字段展开及事件详情序列化；write 包含 CSV 编码、首条记录建表和文件写入",
                     "scope": "指标汇总自身开销不计入该分段；metadata_write 不包含正在写入自身的这一次元数据操作",
                 },
             }
@@ -362,11 +353,10 @@ class TelemetryLogger:
 
     def _write_record(self, stream, record):
         started_wall, started_cpu = time.monotonic(), time.thread_time()
-        encoded = json.dumps(_json_value(record), ensure_ascii=False, allow_nan=False,
-                             separators=(",", ":")) + "\n"
+        encoded = stream.encode(record)
         self._observe_writer("serialize", started_wall, started_cpu, record=record)
         started_wall, started_cpu = time.monotonic(), time.thread_time()
-        stream.write(encoded)
+        stream.write_encoded(*encoded)
         self._observe_writer("write", started_wall, started_cpu, record=record)
         started_wall, started_cpu = time.monotonic(), time.thread_time()
         with self._lock:
@@ -399,9 +389,9 @@ class TelemetryLogger:
                             operation = "写入启动元数据"
                             self._write_metadata(finished=False)
                             operation = "打开日志数据文件"
-                            stream = files.enter_context(
-                                (self._path / "records.jsonl").open("w", encoding="utf-8")
-                            )
+                            stream = files.enter_context(CsvRecordFiles(
+                                self._path, TELEMETRY_ENVELOPE,
+                                embedded_compensation=self._embedded_compensation))
                         operation = f"写入 {record['kind']} 记录（seq={record['seq']}）"
                         self._write_record(stream, record)
                         if record["kind"] in ("session_context", "logging_enabled"):

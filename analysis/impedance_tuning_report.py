@@ -6,6 +6,8 @@ from pathlib import Path
 
 from PyQt5 import QtCore
 
+from recording.csv_records import read_records
+
 
 def error_metrics(errors):
     """输入角度误差，输出以度为单位的采样统计。"""
@@ -41,23 +43,19 @@ class TuningReportWorker(QtCore.QThread):
         if summary.get("run_id") != self.run_id:
             raise ValueError("日志轮次与本次调参不一致")
         references, samples, seen = {}, [], set()
-        with (self.directory / "records.jsonl").open() as stream:
-            for line in stream:
-                row = json.loads(line)
-                payload = row["payload"]
-                if row["kind"] == "reference":
-                    references[payload["reference_seq"]] = payload["q_source"][
-                        self.axis
-                    ]
-                elif row["kind"] == "sample":
-                    key = (payload["run_id"], payload["cycle_seq"])
-                    if (
-                        key[0] == self.run_id
-                        and key not in seen
-                        and payload["phase"] in ("RUNNING", "ENDING")
-                    ):
-                        seen.add(key)
-                        samples.append(payload)
+        for row in read_records(self.directory, ("reference", "sample")):
+            payload = row["payload"]
+            if row["kind"] == "reference":
+                references[payload["reference_seq"]] = payload["q_source"][self.axis]
+            elif row["kind"] == "sample":
+                key = (payload["run_id"], payload["cycle_seq"])
+                if (
+                    key[0] == self.run_id
+                    and key not in seen
+                    and payload["phase"] in ("RUNNING", "ENDING")
+                ):
+                    seen.add(key)
+                    samples.append(payload)
         if not samples:
             raise ValueError("本轮没有运行阶段的有效采样，无法计算跟踪误差")
         start = samples[0]["sample_time_s"]

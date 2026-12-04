@@ -5,6 +5,7 @@ import csv
 import io
 import math
 import numpy as np
+from UR_Utils.impedance_config import reference_motion_limits
 
 
 @dataclass(frozen=True)
@@ -38,13 +39,19 @@ class JointTrajectory:
         return (len(self.rows) - 1) / hz
 
     def at(self, elapsed, play_hz):
+        q, _, pos, eof = self.sample(elapsed, play_hz)
+        return q, pos, eof
+
+    def sample(self, elapsed, play_hz):
+        """六列文件按位置线性插值，同帧速度取当前段斜率，末点保持时速度归零。"""
         self.duration(play_hz)
         pos = min(max(0.0, elapsed * play_hz), len(self.rows) - 1)
         i = min(int(pos), len(self.rows) - 2)
-        q = np.array(self.rows[i]) + (pos - i) * (
-            np.array(self.rows[i + 1]) - self.rows[i]
-        )
-        return tuple(q), pos, pos >= len(self.rows) - 1
+        delta = np.array(self.rows[i + 1]) - self.rows[i]
+        q = np.array(self.rows[i]) + (pos - i) * delta
+        eof = pos >= len(self.rows) - 1
+        qd = np.zeros(6) if eof else delta * play_hz
+        return tuple(q), tuple(qd), pos, eof
 
     def bind(self, anchor, config, play_hz):
         self.validate_playback(config, play_hz)
@@ -53,21 +60,20 @@ class JointTrajectory:
         )
         if np.any(np.abs(rows) > config["JOINT_POSITION_LIMIT_RAD"]):
             raise ValueError("绑定后的整条轨迹超出绝对范围")
-        if np.any(np.abs(rows - anchor) > config["ENVELOPE_RAD"]):
-            raise ValueError("整条轨迹超出本轮运动包络")
         if np.max(np.abs(rows[0] - anchor)) > config["START_TOLERANCE_RAD"]:
             raise ValueError("轨迹起点未同步，请先显式移动到起点")
         return JointTrajectory(tuple(map(tuple, rows)), self.sample_hz, "absolute")
 
     def validate_playback(self, config, play_hz):
         self.duration(play_hz)
+        vmax, amax = reference_motion_limits(config, "trajectory")
         rows = np.asarray(self.rows)
         velocity = np.diff(rows, axis=0) * play_hz
         acceleration = np.diff(velocity, axis=0) * play_hz
-        if np.any(np.abs(velocity) > np.array(config["REF_MAX_QD_RAD_S"]) * 0.9):
+        if np.any(np.abs(velocity) > np.array(vmax) * 0.9):
             raise ValueError("播放速度超出参考速度预算")
         if acceleration.size and np.any(
-            np.abs(acceleration) > np.array(config["REF_MAX_QDD_RAD_S2"]) * 0.9
+            np.abs(acceleration) > np.array(amax) * 0.9
         ):
             raise ValueError("播放速度超出参考加速度预算")
 
@@ -164,8 +170,9 @@ def generate_axis_tuning(anchor, axis, offset_rad, max_speed_rad_s, config):
     if offset_rad == 0 or max_speed_rad_s <= 0:
         raise ValueError("角度偏置不能为零，最大速度必须为正")
     hz = 100.0
-    speed = min(max_speed_rad_s, config["REF_MAX_QD_RAD_S"][axis] * 0.85)
-    acceleration = config["REF_MAX_QDD_RAD_S2"][axis] * 0.85
+    vmax, amax = reference_motion_limits(config, "trajectory")
+    speed = min(max_speed_rad_s, vmax[axis] * 0.85)
+    acceleration = amax[axis] * 0.85
     start = np.asarray(anchor, dtype=float)
     rows = [start.copy()]
     for offset in (offset_rad, -offset_rad, 0.0):

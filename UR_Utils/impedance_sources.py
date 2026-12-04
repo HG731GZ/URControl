@@ -23,7 +23,14 @@ class TrajectorySource:
             raise RuntimeError("轨迹发布调度超期")
         self.previous = now
         elapsed = 0 if self.start_time is None else now - self.start_time
-        q, pos, eof = self.trajectory.at(elapsed, self.play_hz)
+        if self.source == "step":
+            q, pos, eof = self.trajectory.at(elapsed, self.play_hz)
+            qd = None
+        else:
+            q, qd, pos, eof = self.trajectory.sample(elapsed, self.play_hz)
+            # 渐入阶段只保持起点，播放时钟与同帧速度一起从 RUNNING 开始。
+            if not running:
+                qd = (0.0,) * 6
         self.sequence += 1
         return JointTargetFrame(
             self.run_id,
@@ -33,6 +40,7 @@ class TrajectorySource:
             now,
             end_of_source=eof,
             trajectory_row_position=pos,
+            qd_rad_s=qd,
         )
 
 
@@ -46,7 +54,7 @@ class UDPImpedanceSource:
         )
 
     def start(self):
-        self.trace = RecordWriter(self.backend.directory / "source_timing.jsonl")
+        self.trace = RecordWriter(self.backend.directory / "source_timing")
         self.thread.start()
 
     def close(self):

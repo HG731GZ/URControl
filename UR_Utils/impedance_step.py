@@ -65,8 +65,6 @@ class JointStep:
         endpoints = np.array([self.anchor, self.target])
         if np.any(np.abs(endpoints) > config["JOINT_POSITION_LIMIT_RAD"]):
             raise ValueError("阶跃目标超出关节绝对范围")
-        if np.any(np.abs(endpoints - anchor) > config["ENVELOPE_RAD"]):
-            raise ValueError("阶跃目标超出本轮运动包络")
         if max(abs(a - b) for a, b in zip(self.anchor, anchor)) > config["START_TOLERANCE_RAD"]:
             raise ValueError("当前位置已改变，请重新生成阶跃")
         return self

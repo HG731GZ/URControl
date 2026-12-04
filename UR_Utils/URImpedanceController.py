@@ -3,13 +3,16 @@
 import sys
 from importlib.metadata import version as package_version
 import time
+import traceback
 from pathlib import Path
 from UR_Utils import impedance_config as config
 from UR_Utils import impedance_telemetry as protocol
 from UR_Utils.impedance_sources import TrajectorySource
+from UR_Utils.no_load_trajectory import NoLoadTrajectory
 from UR_Utils.rtde_script_transport import ScriptRTDE, ScriptClient
 from UR_Utils.control_stop import confirm_stopped
 from recording.impedance_logger import ImpedanceLogger
+from recording.trajectory_recording import TrajectoryRecording
 from UR_Utils.udp_events import monotonic_us, applied_event
 
 
@@ -24,6 +27,7 @@ def idle_impedance_status():
         q_source=None,
         run_id=None,
         log_directory=None,
+        automatic_telemetry=None,
     )
 
 
@@ -47,6 +51,8 @@ class URImpedanceController:
         self.parameters = config.validate(parameters, reference_source=source)
         self.run_id = run_id
         self.source, self.trajectory, self.play_hz = source, trajectory, play_hz
+        self.no_load_trajectory = isinstance(trajectory, NoLoadTrajectory)
+        self.teleop_control = source in ("teleop", "trajectory")
         self.stop_event, self.service = stop_event, service
         self.publish_torque = publish_torque
         self.wait_for_input = wait_for_input
@@ -57,12 +63,16 @@ class URImpedanceController:
             "stopped_confirmed": False,
             "run_id": run_id,
             "source": source,
+            "control_branch": "teleop" if self.teleop_control else "joint_step",
+            "play_hz": play_hz,
             "log_directory": str(directory),
         }
         self.frame = None
+        self.recording = None
         self.conn = self.script_client = None
         self.uploaded = False
         self.stop_deadline = None
+        self.stage = "初始化"
         self.logger = ImpedanceLogger(
             directory,
             dict(
@@ -74,30 +84,33 @@ class URImpedanceController:
                     "register_resolution": 1e-6, "nominal_sample_hz": 250,
                     "filter": "none", "timestamp": "first_rtde_observation",
                 },
-                schema_version=5 if source == "teleop" else 3,
+                schema_version=7,
+                control_branch="teleop" if self.teleop_control else "joint_step",
                 torque_control=(
                     {
                         "law": "velocity_limited_pd",
                         "work_speed_limit_rad_s": config.teleop_work_speed_limits(self.parameters),
                     }
-                    if source == "teleop" else {"law": "pd"}
+                    if self.teleop_control else {"law": "pd"}
                 ),
                 teleop_velocity_input={
-                    "source": "UDP J1-J6",
-                    "target_submission": "on_new_source_frame",
+                    "source": ("UDP J1-J6" if source == "teleop" else
+                               "scaled_csv_qd" if self.no_load_trajectory else "linear_position_slope"),
+                    "target_submission": "on_new_source_frame" if source == "teleop" else "100_hz",
                     "unit": "rad/s",
                     "master_filter": "none",
                     "receiver_filter": "none",
                     "input_limit": ("REF_MAX_QD_RAD_S" if self.parameters["TELEOP_REF_MODE"] == config.POSITION_VELOCITY
                                     else "zero"),
                     "reference_model": self.parameters["TELEOP_REF_MODE"],
-                } if source == "teleop" else None,
+                } if self.teleop_control else None,
                 parameters=self.parameters,
                 parameter_revision=parameter_revision,
                 run_id=run_id,
                 source=source,
                 robot_ip=ip,
                 play_hz=play_hz,
+                source_file=trajectory.path if self.no_load_trajectory else None,
                 python_version=sys.version,
                 dependencies={
                     name: package_version(name)
@@ -105,12 +118,16 @@ class URImpedanceController:
                 },
                 environment="URSim" if ip in ("localhost", "127.0.0.1") else "robot",
                 time_definition=(
-                    "snapshot: robot same-cycle; source: host monotonic, join by adopted_reference_seq"
-                    + ("; standard.actual_TCP_force: Fx/Fy/Fz (N), Mx/My/Mz (N*m); "
-                       "standard.timestamp = sample.robot_timestamp_s at snapshot observation; "
-                       "standard.compensated_joint_torque: new get_joint_torques() sample, "
-                       "values_nm in J1-J6 order, robot_timestamp_s at first RTDE observation"
-                       if source == "teleop" else "")
+                    "sample.csv 为机器人同周期快照；reference.csv 使用主机单调时钟，按 adopted_reference_seq 关联"
+                    + ("；遥测 robot_telemetry.csv 保存 500 Hz 标准状态，raw_timestamp 为机器人时间；"
+                       "compensated_joint_torque.csv/joint_acceleration.csv 每个来源样本单独记录，"
+                       "robot_timestamp_s 为首次 RTDE 观测时间"
+                       if source == "trajectory" else
+                       "；standard.csv 的 actual_TCP_force_1～_6 为 Fx/Fy/Fz（N）、Mx/My/Mz（N*m）；"
+                       "timestamp 与 sample.csv 的 robot_timestamp_s 对应快照观测时间；"
+                       "compensated_joint_torque_ 前缀列保存新的 get_joint_torques() 样本，"
+                       "values_nm_1～_6 按 J1～J6 排列，robot_timestamp_s 为首次 RTDE 观测时间"
+                       if self.teleop_control else "")
                 ),
             ),
         )
@@ -133,8 +150,16 @@ class URImpedanceController:
             # 停止标志可能在本轮读取输入后置位，写终态前取出对应的停止原因。
             self.service(self)
         except Exception as exc:
-            self.request_stop(str(exc))
+            self.logger.record("backend_error", {
+                "stage": self.stage,
+                "exception_type": type(exc).__name__,
+                "message": str(exc),
+                "traceback": traceback.format_exc(),
+            })
+            self.request_stop(f"{self.stage}：{exc}")
         finally:
+            if self.recording is not None:
+                self.recording.end_measurements()
             # 停止监督独立于故障数据通道，旧的 RTDE 时间戳不参与静止确认。
             if self.uploaded:
                 self.request_stop()
@@ -162,24 +187,64 @@ class URImpedanceController:
                 self.conn.disconnect()
             if self.script_client is not None:
                 self.script_client.close()
+            if self.recording is not None:
+                progress = self.recording.finish()
+                self.status["automatic_telemetry"] = progress
+                if progress["error"] and not self.status["last_error"]:
+                    self.status["last_error"] = "自动遥测收尾失败：" + progress["error"]
             self.logger.record("terminal", self.status.copy())
-            self.logger.finish(self.status)
+            self.status.update(self.logger.finish(self.status))
+
+    def _set_stage(self, stage):
+        """记录启动与运行阶段，供异常定位和启动耗时分析。"""
+        self.stage = stage
+        self.logger.record("backend_stage", {"stage": stage})
 
     def _execute(self):
         cfg = self.parameters
-        teleop = self.source == "teleop"
+        udp_source = self.source == "teleop"
         self.service(self)
         if self.stop_event.is_set():
             return
+        self._set_stage("准备运行文件")
+        # 开启 RTDE 数据流后必须持续读取，整条轨迹存档和脚本生成在建连前完成。
+        if self.source in ("trajectory", "step"):
+            self.trajectory.save(
+                self.logger.directory / (
+                    "step.json" if self.source == "step" else "trajectory.csv"
+                )
+            )
+            self.logger.update_context({"file_hz": self.trajectory.sample_hz})
+        script = config.render_script(cfg, self.run_id, self.source)
+        (self.logger.directory / "control.script").write_text(script)
+        self.service(self)
+        if self.stop_event.is_set():
+            return
+        if self.source == "trajectory":
+            self._set_stage("准备自动轨迹日志")
+            self.recording = TrajectoryRecording(
+                self.ip, self.logger, mode="impedance_teleop", play_hz=self.play_hz,
+            )
+            if not self.recording.start(self.stop_event, cfg["START_TIMEOUT_S"]):
+                return
+            self.status["automatic_telemetry"] = self.recording.progress()
+            self.service(self)
+            if self.stop_event.is_set():
+                return
+        self._set_stage("建立控制连接")
         conn = self.conn = ScriptRTDE(self.ip, buffer_limit_bytes=1048576)
         conn.connect()
         version = conn.get_controller_version()
         if version[0] != 5 or version[1] < 26:
             raise RuntimeError(f"要求 PolyScope 5.26+，实际 {version}")
         packet = conn.send_input_setup(protocol.INPUT_NAMES, protocol.INPUT_TYPES)
-        standard_fields = protocol.TELEOP_STANDARD if self.source == "teleop" else protocol.STANDARD
+        standard_fields = protocol.TELEOP_STANDARD if self.teleop_control else protocol.STANDARD
         output_fields = {**standard_fields, **protocol.OUTPUT_REGISTERS}
         conn.send_output_setup(list(output_fields), list(output_fields.values()), frequency=500)
+        self.script_client = ScriptClient(
+            self.ip, port=30001, timeout=1, auto_connect=True
+        )
+        self._set_stage("RTDE 同步与预检")
         if not conn.send_start():
             raise RuntimeError("RTDE 拒绝同步")
         baseline = conn.receive()
@@ -201,6 +266,8 @@ class URImpedanceController:
         if baseline.target_speed_fraction != 1:
             raise RuntimeError("要求速度滑条及速度缩放 100%")
         anchor = list(baseline.actual_q)
+        if self.no_load_trajectory:
+            self.trajectory.bind(anchor, cfg, self.play_hz)
         # 上传前初始化输入，收到机器人就绪锚点后才允许进入运行。
         self.logger.update_context(
             {
@@ -214,17 +281,15 @@ class URImpedanceController:
             setattr(packet, name, 0)
         setattr(packet, "input_int_register_24", protocol.VERSION)
         setattr(packet, "input_int_register_25", self.run_id)
+        self._set_stage("初始化 RTDE 输入")
         self._send(packet)
         self.service(self)
         if self.stop_event.is_set():
             return
-        script = config.render_script(cfg, self.run_id, self.source)
-        (self.logger.directory / "control.script").write_text(script)
-        self.script_client = ScriptClient(
-            self.ip, port=30001, timeout=1, auto_connect=True
-        )
+        self._set_stage("上传阻抗脚本")
         self.uploaded = True  # 部分上传也可能已经启动程序，需要停止监督。
         self.script_client.send_script(script)
+        self._set_stage("等待阻抗就绪")
         start = time.monotonic()
         last_feedback = start
         next_playback_send = next_heartbeat = start
@@ -277,13 +342,15 @@ class URImpedanceController:
                     measured["t_tau_us"] = sample_us
                 if acceleration is not None:
                     acceleration["t_ddq_us"] = sample_us
-                standard = {name: getattr(state, name) for name in standard_fields}
-                standard["joint_acceleration"] = acceleration
-                if self.source == "teleop":
-                    # 逐帧保存新提交的力矩页，避免界面只发布最新样本时漏记。
-                    standard["compensated_joint_torque"] = measured
-                self.logger.record("standard", standard)
-                if self.source == "teleop" and state.output_int_register_24 == self.run_id:
+                if self.recording is not None:
+                    self.recording.record_measurements(measured, acceleration)
+                else:
+                    standard = {name: getattr(state, name) for name in standard_fields}
+                    standard["joint_acceleration"] = acceleration
+                    if self.teleop_control:
+                        standard["compensated_joint_torque"] = measured
+                    self.logger.record("standard", standard)
+                if self.teleop_control and state.output_int_register_24 == self.run_id:
                     adopted = state.output_int_register_47
                     if adopted > last_adopted:
                         self.logger.record("adoption", dict(reference_seq=adopted,
@@ -333,16 +400,6 @@ class URImpedanceController:
                         self.logger.update_context({"anchor": anchor})
                         if self.source in ("trajectory", "step"):
                             bound = self.trajectory.bind(anchor, cfg, self.play_hz)
-                            self.trajectory.save(
-                                self.logger.directory / (
-                                    "step.json" if self.source == "step" else "trajectory.csv"
-                                )
-                            )
-                            self.logger.update_context(
-                                {
-                                    "file_hz": self.trajectory.sample_hz,
-                                }
-                            )
                             player = TrajectorySource(
                                 bound,
                                 self.play_hz,
@@ -352,6 +409,8 @@ class URImpedanceController:
                             )
                         ready = True
                     if sample["phase"] in ("RUNNING", "ENDING"):
+                        if not seen_running:
+                            self._set_stage("阻抗运行")
                         seen_running = True
                 if seen_running and state.runtime_state != 2:
                     raise RuntimeError("运行程序中断或暂停")
@@ -375,11 +434,13 @@ class URImpedanceController:
                 raise RuntimeError(error)
             heartbeat_due = now >= next_heartbeat
             if heartbeat_due:
+                if self.recording is not None:
+                    self.status["automatic_telemetry"] = self.recording.check()
                 heartbeat += 1
                 setattr(packet, "input_int_register_27", heartbeat)
                 self.status["heartbeat_seq"] = heartbeat
                 next_heartbeat = now + 0.02
-            if teleop:
+            if udp_source:
                 # 输入寄存器 29 保存上次提交的源帧号。同角度的新包也有自己的身份。
                 new_target = ready and (reference_seq == 0 or self.frame.source_seq > packet.input_int_register_29)
                 send_due = new_target or heartbeat_due
@@ -422,7 +483,7 @@ class URImpedanceController:
                 ):
                     setattr(packet, f"input_double_register_{n}", v)
                 qd_used = None
-                if self.source == "teleop":
+                if self.teleop_control:
                     qd_used = [0.0] * 6
                     if cfg["TELEOP_REF_MODE"] == config.POSITION_VELOCITY:
                         qd_used = [max(-limit, min(limit, speed))
@@ -460,6 +521,9 @@ class URImpedanceController:
                         < 0.0005
                         and max(map(abs, sample["qd_actual"]))
                         < cfg["STATIONARY_QD_RAD_S"]
+                        and (not self.no_load_trajectory or max(
+                            abs(a - b) for a, b in zip(frame.q_rad, sample["q_actual"]))
+                             <= cfg["START_TOLERANCE_RAD"])
                     )
                     if settled:
                         if settled_since is None:
@@ -475,18 +539,19 @@ class URImpedanceController:
                 if self.stop_event.is_set():
                     continue
                 send_started = time.monotonic()
-                if teleop and reference_seq:
+                if udp_source and reference_seq:
                     # 纯心跳包复用已提交的目标身份，源年龄始终从原始收包时刻计算。
                     age = self.frame.check(self.run_id, send_started, cfg)
                     packet.input_double_register_30 = age
                     self.status["source_age_s"] = age
                 self._send(packet)
-                if teleop and new_target:
+                if udp_source and new_target:
                     event = applied_event(frame.udp_identity, frame.q_rad, "impedance.send_prepared 返回成功")
                     torques["applied"] = event
                     self.status["udp_applied"] = event
                     torques_updated = True
                     self.publish_torque(torques)
+                if self.teleop_control and new_target:
                     self.logger.record("rtde_send", dict(
                         reference_seq=reference_seq, source_seq=frame.source_seq,
                         send_start_monotonic_s=send_started, send_done_monotonic_s=time.monotonic()))

@@ -19,6 +19,7 @@ from devices.RealSenseCamera import Camera, CameraError
 from ui.window_display import WindowDisplayController, configure_high_dpi
 from ui.ui_classic_window import Ui_MainWindow
 from ui.impedance_lifecycle import ImpedanceIntegration
+from ui.trajectory_playback import TrajectoryIntegration
 from recording.robot_telemetry import RobotTelemetryRecorder
 from UR_Utils.URDashboardClient import URDashboardClient
 from UR_Utils.URRealtimeMonitor import URRealtimeMonitor
@@ -57,7 +58,7 @@ DATA_DIRECTORY = 'data'
 SESSION_NAME_FORMAT = 'URCollect_%Y%m%d_%H%M%S'
 
 
-class MainWindow(ImpedanceIntegration, QMainWindow):
+class MainWindow(TrajectoryIntegration, ImpedanceIntegration, QMainWindow):
     def __init__(self):
         super().__init__()
         self._display_settings = QtCore.QSettings('URControl', 'Display')
@@ -93,6 +94,7 @@ class MainWindow(ImpedanceIntegration, QMainWindow):
         self._last_collected_udp_time = None
         self._last_collected_robot_time = None
         self.init_impedance()
+        self.init_trajectory()
         self.initialize_devices()
         self.initialize_collector()
         self.create_timers()
@@ -201,7 +203,7 @@ class MainWindow(ImpedanceIntegration, QMainWindow):
             self.append_message('请输入合法的 IP 地址')
             return
         if robot_ip != self.robot_ip:
-            if self.defer_until_impedance_stopped(self.on_set_ip):
+            if self.defer_until_control_stopped(self.on_set_ip):
                 return
             try:
                 self.disconnect_robot()
@@ -226,7 +228,7 @@ class MainWindow(ImpedanceIntegration, QMainWindow):
         if self.connected_ip is not None and self._robot_connection_error is None:
             self.on_disconnect_robot()
             return
-        if self.defer_until_impedance_stopped(self.on_connect_robot):
+        if self.defer_until_control_stopped(self.on_connect_robot):
             return
         self._connecting_robot = True
         self.update_connection_label()
@@ -248,7 +250,7 @@ class MainWindow(ImpedanceIntegration, QMainWindow):
 
     def on_disconnect_robot(self):
         """用户主动断开时先走现有运动停止确认，不把停止失败显示为连接失败。"""
-        if self.defer_until_impedance_stopped(self.on_disconnect_robot):
+        if self.defer_until_control_stopped(self.on_disconnect_robot):
             return
         try:
             if self.disconnect_robot():
@@ -279,7 +281,7 @@ class MainWindow(ImpedanceIntegration, QMainWindow):
             self._udp_samples_enabled = True
 
     def disconnect_robot(self):
-        if self.defer_until_impedance_stopped(self.disconnect_robot):
+        if self.defer_until_control_stopped(self.disconnect_robot):
             return False
         with self._udp_snapshot_lock:
             self._udp_samples_enabled = False
@@ -303,6 +305,9 @@ class MainWindow(ImpedanceIntegration, QMainWindow):
         return True
 
     def on_stop_control(self):
+        if self.servo_trajectory_busy():
+            self.request_servo_trajectory_stop()
+            return False
         if self.impedance_busy():
             self.request_impedance_stop()
             return False
@@ -315,6 +320,9 @@ class MainWindow(ImpedanceIntegration, QMainWindow):
 
     def stop_control(self, *, stop_script=False):
         """先关闭指令来源，确认执行后端停止后才解除运动互斥。"""
+        if self.servo_trajectory_busy():
+            self.request_servo_trajectory_stop()
+            return False
         if self.impedance_busy():
             self.request_impedance_stop()
             return False
@@ -346,7 +354,7 @@ class MainWindow(ImpedanceIntegration, QMainWindow):
         self.append_message(self.dashboard_client.brake_release())
 
     def on_power_off(self):
-        if self.defer_until_impedance_stopped(self.on_power_off):
+        if self.defer_until_control_stopped(self.on_power_off):
             return
         try:
             self.stop_control(stop_script=True)
@@ -413,8 +421,8 @@ class MainWindow(ImpedanceIntegration, QMainWindow):
         self.robot_ready = (state is not None and state.robot_mode == ROBOT_MODE_RUNNING
                             and state.safety_mode in (1, 2))
         if was_ready and not self.robot_ready:
-            if self.impedance_busy():
-                self.defer_until_impedance_stopped(self.release_unready_controller)
+            if self.impedance_busy() or self.servo_trajectory_busy():
+                self.defer_until_control_stopped(self.release_unready_controller)
             else:
                 self.on_stop_control()
                 self.release_unready_controller()
@@ -428,6 +436,7 @@ class MainWindow(ImpedanceIntegration, QMainWindow):
             except (RuntimeError, OSError, RTDEException) as exc:
                 self.append_message(f'RTDE 初始化失败：{exc}')
         self.update_motion_status(state)
+        self.refresh_trajectory()
         self.update_telemetry_status()
         self.update_torque_subscription()
         self.update_buttons()
@@ -459,20 +468,26 @@ class MainWindow(ImpedanceIntegration, QMainWindow):
         telemetry_phase = (None if self._telemetry_recorder is None else
                            self._telemetry_recorder.get_status()['phase'])
         self.pushButton_Telemetry.setEnabled(connected and telemetry_phase != 'stopping')
-        self.horizontalSlider_SpeedSlider.setEnabled(rtde_ready and not self.impedance_busy())
+        self.horizontalSlider_SpeedSlider.setEnabled(
+            rtde_ready and not self.impedance_busy() and not self.servo_trajectory_busy())
         for button in self.jog_buttons:
             button.setEnabled(rtde_ready and (idle or self.control_source == 'jog'))
+        self.update_trajectory_controls()
 
     def update_motion_status(self, state):
         """点位运动完成并停稳后解锁入口，保留主从同步完成提示。"""
         if self.control_source != 'moveJ' or state is None:
             return
-        reached = np.max(np.abs(np.asarray(state.q_actual) - self._move_target)) <= 0.01
+        tolerance = self.trajectory_panel.start_tolerance if self._trajectory_sync else 0.01
+        reached = np.max(np.abs(np.asarray(state.q_actual) - self._move_target)) <= tolerance
         stationary = np.max(np.abs(state.qd_actual)) <= STATIONARY_MAX_QD_RAD_S
         if reached and stationary:
             was_sync = self._udp_sync_pending
             if not self.on_stop_control():
                 return
+            if self._trajectory_sync:
+                self._trajectory_sync = False
+                self.label_TrajectoryStatus.setText('已到轨迹起点；请确认机械臂稳定后，再点击“开始播放”')
             if was_sync:
                 self.append_message('主从同步完成，可显式开启 UDP 跟随')
 
@@ -661,7 +676,8 @@ class MainWindow(ImpedanceIntegration, QMainWindow):
     def on_speed_changed(self):
         speed_percent = self.horizontalSlider_SpeedSlider.value()
         self.label_SpeedSlider.setText(f'限速: {speed_percent}%')
-        if self.rtde_controller is not None and not self.impedance_busy():
+        if (self.rtde_controller is not None and not self.impedance_busy()
+                and not self.servo_trajectory_busy()):
             self.rtde_controller.set_speed_slider(speed_percent / 100)
 
     def update_torque_subscription(self):
@@ -730,10 +746,20 @@ class MainWindow(ImpedanceIntegration, QMainWindow):
     def update_robot_view(self):
         command = self.get_udp_snapshot()
         impedance = self.rtde_controller.get_impedance_status() if self.rtde_controller else {}
+        servo = self.rtde_controller.get_servo_trajectory_status() if self.rtde_controller else {}
         if impedance.get('active'):
             sample = impedance.get('sample')
             target = sample['q_ref'] if sample else impedance.get('q_source')
             self.lineEdit_UDP1.setText('阻抗生效参考')
+            if target is not None:
+                for index, angle_rad in enumerate(target, 2):
+                    getattr(self, f'lineEdit_UDP{index}').setText(f'{np.rad2deg(angle_rad):.4f}')
+                if self.checkBox_UDPVisual.isChecked():
+                    self.robot_visualizer.update_virtual(np.append(target, 0.0))
+            self.lineEdit_UDP8.clear()
+        elif servo.get('active'):
+            self.lineEdit_UDP1.setText('servoJ 轨迹目标')
+            target = servo['q_source']
             if target is not None:
                 for index, angle_rad in enumerate(target, 2):
                     getattr(self, f'lineEdit_UDP{index}').setText(f'{np.rad2deg(angle_rad):.4f}')
@@ -942,7 +968,7 @@ class MainWindow(ImpedanceIntegration, QMainWindow):
             line_edit.setReadOnly(flag)
 
     def closeEvent(self, event):
-        if self.defer_until_impedance_stopped(self.close):
+        if self.defer_until_control_stopped(self.close):
             event.ignore()
             return
         for timer in (self.status_timer, self.robot_view_timer, self.jog_timer,

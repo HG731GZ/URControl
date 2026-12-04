@@ -9,12 +9,9 @@ def joint_impedance():
   def bound(x, lim):
     return (absolute(x+lim)-absolute(x-lim))*0.5
   end
-  def root(x):
-    return [sqrt(x[0]),sqrt(x[1]),sqrt(x[2]),sqrt(x[3]),sqrt(x[4]),sqrt(x[5])]
-  end
   local K = {{JOINT_K}}
   local D = {{JOINT_D}}
-  if {{TELEOP}}:
+  if {{TELEOP_CONTROL}}:
     local position_to_speed = K/D
   end
   local vmax = {{VMAX}}
@@ -25,7 +22,6 @@ def joint_impedance():
   local viscous_scale = {{VISCOUS_SCALE}}
   local coulomb_scale = {{COULOMB_SCALE}}
   local qlimit = {{JOINT_POSITION_LIMIT_RAD}}
-  local envelope = {{ENVELOPE_RAD}}
   local speedguard = {{ACTUAL_MAX_QD_RAD_S}}
   local dt = get_steptime()
   local anchor = get_actual_joint_positions()
@@ -171,10 +167,10 @@ def joint_impedance():
         end
         local j = 0
         while j < 6:
-          if norm(incoming[j]) > qlimit[j] or (not {{TELEOP}} and norm(incoming[j]-anchor[j]) > envelope[j]):
+          if norm(incoming[j]) > qlimit[j]:
             fault = 4
           end
-          if not {{TELEOP}} and phase == 1 and norm(incoming[j]-anchor[j]) > {{START_TOLERANCE_RAD}}:
+          if not {{UDP_SOURCE}} and phase == 1 and norm(incoming[j]-anchor[j]) > {{START_TOLERANCE_RAD}}:
             fault = 4
           end
           j = j+1
@@ -182,7 +178,7 @@ def joint_impedance():
         source_v = incoming_v
         source = incoming
         adopted = submit
-        if {{TELEOP}}:
+        if {{TELEOP_CONTROL}}:
           write_output_integer_register(47, adopted)
         end
         if seq != source_seq:
@@ -199,7 +195,7 @@ def joint_impedance():
     local v = get_actual_joint_speeds()
     local j = 0
     while j < 6:
-      if norm(q[j]) > qlimit[j] or (not {{TELEOP}} and norm(q[j]-anchor[j]) > envelope[j]) or norm(v[j]) > speedguard[j]:
+      if norm(q[j]) > qlimit[j] or norm(v[j]) > speedguard[j]:
         fault = 5
       end
       j = j+1
@@ -238,7 +234,8 @@ def joint_impedance():
       if phase >= 3 and {{DIRECT_STEP}}:
         qr = source
         vr = [0,0,0,0,0,0]
-      elif phase >= 3 and {{TELEOP}}:
+      elif phase >= 3 and {{TELEOP_CONTROL}}:
+        # 文件插值目标与 UDP 主端目标进入同一参考模型。
         if {{POSITION_FOLLOW}}:
           local step_u = bound(source-u,vmax*dt)
           if norm(source-u-step_u) > 0.000000001:
@@ -272,22 +269,11 @@ def joint_impedance():
         end
         vr = next_v
         qr = qr+vr*dt
-      elif phase >= 3:
-        local delta = source-qr
-        local distance = absolute(delta)
-        local desired_v = delta/(distance+[0.000000000001,0.000000000001,0.000000000001,0.000000000001,0.000000000001,0.000000000001])*(root(amax*amax*dt*dt+2*amax*distance)-amax*dt)
-        desired_v = bound(desired_v, vmax)
-        local dv = bound(desired_v-vr, amax*dt)
-        if norm(dv-(desired_v-vr)) > 0.000000001:
-          shaped_cycle = 1
-        end
-        vr = vr+dv
-        qr = qr+vr*dt
       end
       local error = qr-q
       local magnitude = absolute(error)
       peak = (peak+magnitude+absolute(peak-magnitude))*0.5
-      if {{TELEOP}}:
+      if {{TELEOP_CONTROL}}:
         # 每轴的参考速度和位置误差产生的追赶速度共用该轴的速度预算。
         local drive_v = bound(vr+position_to_speed*error,vmax)
         local raw = gain_scale*D*(drive_v-v)
