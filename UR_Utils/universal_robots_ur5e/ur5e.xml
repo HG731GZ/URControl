@@ -20,6 +20,9 @@
       </default>
       <default class="visual">
         <geom type="mesh" contype="0" conaffinity="0" group="2"/>
+        <default class="gripper_visual">
+          <geom material="gripper_body" density="0"/>
+        </default>
       </default>
       <default class="collision">
         <geom type="capsule" group="3"/>
@@ -36,6 +39,7 @@
     <material class="ur5e" name="jointgray" rgba="0.278 0.278 0.278 1"/>
     <material class="ur5e" name="linkgray" rgba="0.82 0.82 0.82 1"/>
     <material class="ur5e" name="urblue" rgba="0.49 0.678 0.8 1"/>
+    <material class="ur5e" name="gripper_body" rgba="0.972553 0.866671 0.780396 1"/>
 
     <mesh file="base_0.obj"/>
     <mesh file="base_1.obj"/>
@@ -57,6 +61,17 @@
     <mesh file="wrist2_1.obj"/>
     <mesh file="wrist2_2.obj"/>
     <mesh file="wrist3.obj"/>
+    <mesh name="gripper_base" file="ctag2f90d/base_link.STL"/>
+    <mesh name="gripper_left_1" file="ctag2f90d/Left_1_Link.STL"/>
+    <mesh name="gripper_left_2" file="ctag2f90d/Left_2_Link.STL"/>
+    <mesh name="gripper_left_in" file="ctag2f90d/Left_in_Link.STL"/>
+    <mesh name="gripper_left_up" file="ctag2f90d/Left_up_Link.STL"/>
+    <mesh name="gripper_left_pad" file="ctag2f90d/Left_Pad_Link.STL"/>
+    <mesh name="gripper_right_1" file="ctag2f90d/Right_1_Link.STL"/>
+    <mesh name="gripper_right_2" file="ctag2f90d/Right_2_Link.STL"/>
+    <mesh name="gripper_right_in" file="ctag2f90d/Right_in_Link.STL"/>
+    <mesh name="gripper_right_up" file="ctag2f90d/Right_up_Link.STL"/>
+    <mesh name="gripper_right_pad" file="ctag2f90d/Right_Pad_Link.STL"/>
   </asset>
 
   <worldbody>
@@ -112,6 +127,42 @@
                   <geom material="linkgray" mesh="wrist3" class="visual"/>
                   <geom class="eef_collision" pos="0 0.08 0" quat="1 1 0 0" size="0.04 0.02"/>
                   <site name="attachment_site" pos="0 0.1 0" quat="-1 1 0 0"/>
+                  <!-- 夹钳固定在 CAD 零位闭合姿态，仅用于显示，不增加关节、质量或碰撞几何。 -->
+                  <!-- 法兰网格端面 y≈0.0989 m，夹钳安装面 z=-0.014 m；原点 y=0.1129 m 使两面贴合。 -->
+                  <!-- 夹钳 +Z 对齐腕部 +Y 后，再绕该法兰轴旋转 +90°，与实物安装朝向一致。 -->
+                  <body name="ctag2f90d" pos="0 0.1129 0" quat="0.5 -0.5 0.5 0.5">
+                    <geom mesh="gripper_base" class="gripper_visual"/>
+                    <body name="gripper_left_1" pos="0 -0.030141 0.090147" quat="0.707105 0.707108 0 0">
+                      <geom mesh="gripper_left_1" class="gripper_visual"/>
+                      <body name="gripper_left_in" pos="0 0.023914 -0.0020253">
+                        <geom mesh="gripper_left_in" class="gripper_visual"/>
+                      </body>
+                      <body name="gripper_left_up" pos="0 0.054804 -0.0046413">
+                        <geom mesh="gripper_left_up" class="gripper_visual"/>
+                        <body name="gripper_left_pad" pos="0 0.04125 -0.02425">
+                          <geom mesh="gripper_left_pad" class="gripper_visual"/>
+                        </body>
+                      </body>
+                    </body>
+                    <body name="gripper_left_2" pos="0 -0.016 0.107" quat="0.707105 0.707108 0 0">
+                      <geom mesh="gripper_left_2" class="gripper_visual"/>
+                    </body>
+                    <body name="gripper_right_2" pos="0 0.016 0.107" quat="-2.59734e-06 -2.59735e-06 0.707108 0.707105">
+                      <geom mesh="gripper_right_2" class="gripper_visual"/>
+                    </body>
+                    <body name="gripper_right_1" pos="0 0.030141 0.090147" quat="-2.59734e-06 -2.59735e-06 0.707108 0.707105">
+                      <geom mesh="gripper_right_1" class="gripper_visual"/>
+                      <body name="gripper_right_in" pos="0 0.023914 -0.0020253">
+                        <geom mesh="gripper_right_in" class="gripper_visual"/>
+                      </body>
+                      <body name="gripper_right_up" pos="0 0.054804 -0.0046413">
+                        <geom mesh="gripper_right_up" class="gripper_visual"/>
+                        <body name="gripper_right_pad" pos="0 0.04125 -0.02425">
+                          <geom mesh="gripper_right_pad" class="gripper_visual"/>
+                        </body>
+                      </body>
+                    </body>
+                  </body>
                 </body>
               </body>
             </body>

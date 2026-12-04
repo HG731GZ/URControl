@@ -95,6 +95,8 @@ python -m pip --version
 
 系统 DPI 缩放由 Qt 处理，界面适配使用逻辑像素。相机标签保持原始宽高比，机械臂视图由业务代码加入预留容器。
 
+机械臂视图已安装 CTAG2F90D 夹钳，主界面与遥操作窗口中的实际、目标模型共用同一套资源。夹钳按固定闭合外观显示，开合不随夹爪反馈变化；安装位置与资源说明见[模型 README](UR_Utils/universal_robots_ur5e/README.md)。更新后重启程序即可加载。
+
 勾选“力矩”后的显示来源由 [main.py](main.py) 的 `SHOW_RAW_JOINT_TORQUES` 决定，修改后重启生效：
 
 - `False`（当前值）：显示 UR 内部补偿关节力矩，未经过滤波和死区。

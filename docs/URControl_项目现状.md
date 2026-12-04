@@ -68,6 +68,8 @@
 
 随仓库附带的 UR5e MJCF 模型说明保留在[模型 README](../UR_Utils/universal_robots_ur5e/README.md)，授权保留在[模型 LICENSE](../UR_Utils/universal_robots_ur5e/LICENSE)。原模型 CHANGELOG 只有一条记录：**2022-09-07，首次发布**，现合并至本节；不据此推断本项目后续控制代码的版本。
 
+2026-12-04 已将用户提供的 CTAG2F90D 夹钳合并到 `universal_robots_ur5e/ur5e.xml`，11 个 STL 迁入 `assets/ctag2f90d/`，删除原 `UR5e/` 中 20 个重复 OBJ 及独立仿真 XML。夹钳采用固定闭合外观，保持六轴模型接口；根节点沿 `wrist_3_link` 的 +Y 从 0.12 m 调整为 0.1129 m，使底座后安装面贴合现有法兰网格。根据用户实机观察，再绕法兰轴 +90° 修正夹钳朝向，根节点四元数为 `0.5 -0.5 0.5 0.5`。实际及目标模型均已完成原生 OpenGL 离线预览，Pinocchio 加载和两个 MuJoCo XML 编译成功；本次没有由助手执行的设备联调、回归测试或哈希计算。
+
 依赖清单见 [environment.yml](../environment.yml)：Python 3.10、NumPy 2.2.6、Pinocchio 4.0.0、PyQt5 5.15.9、`ur-rtde` 1.6.3 和官方 `UrRtde` 2.8.4 等。两个 RTDE 包分别提供 `rtde_control/rtde_receive/rtde_io` 与 `rtde`；脚本传输适配器明确要求官方客户端 2.8.4。环境安装、检查和离线预览命令留在 README。
 
 维护遵循本项目约定：不计算文件或产物哈希；不编写、不运行回归测试；不添加通用重试、静默默认或降级；保留输入契约、运动约束和停止确认。代码注释及文档字符串使用中文。Qt 修改顺序为 `.ui → generate_ui.py/pyuic → 业务绑定`，不手改生成控件结构。
