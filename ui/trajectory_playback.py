@@ -2,6 +2,7 @@
 
 from pathlib import Path
 from copy import deepcopy
+from dataclasses import replace
 import threading
 import time
 
@@ -34,6 +35,7 @@ class TrajectoryPanel(QtCore.QObject):
                 ui.comboBox_TrajectoryFile.addItem(path.name, str(path))
         ui.comboBox_TrajectoryFile.currentIndexChanged.connect(self.select_file)
         ui.comboBox_TrajectoryMode.currentIndexChanged.connect(self.describe)
+        ui.comboBox_TrajectoryPlaybackMode.currentIndexChanged.connect(self.select_playback_mode)
         ui.doubleSpinBox_TrajectoryPlayHz.valueChanged.connect(self.describe)
         ui.pushButton_TrajectoryLoad.clicked.connect(self.browse)
         ui.pushButton_TrajectoryOpenLog.clicked.connect(self.open_log)
@@ -47,6 +49,16 @@ class TrajectoryPanel(QtCore.QObject):
     @property
     def play_hz(self):
         return self.ui.doubleSpinBox_TrajectoryPlayHz.value()
+
+    @property
+    def playback_mode(self):
+        return ("preserve_time" if self.ui.comboBox_TrajectoryPlaybackMode.currentIndex() == 0
+                else "preserve_points")
+
+    def select_playback_mode(self):
+        if self.trajectory is not None:
+            self.trajectory = replace(self.trajectory, playback_mode=self.playback_mode)
+        self.describe()
 
     @property
     def start_tolerance(self):
@@ -80,7 +92,7 @@ class TrajectoryPanel(QtCore.QObject):
         path = self.ui.comboBox_TrajectoryFile.currentData()
         if path is not None:
             try:
-                self.trajectory = NoLoadTrajectory.load(path)
+                self.trajectory = replace(NoLoadTrajectory.load(path), playback_mode=self.playback_mode)
             except (OSError, ValueError) as exc:
                 self.ui.label_TrajectoryStatus.setText("加载失败：" + str(exc))
             else:
@@ -138,9 +150,10 @@ class TrajectoryPanel(QtCore.QObject):
         duration = 0 if t is None else t.duration(self.play_hz)
         self.ui.progressBar_Trajectory.setValue(0)
         self.ui.progressBar_Trajectory.setFormat(f"0.0 / {duration:.1f} s")
-        control = "遥操作阻抗目标 100 Hz / 力矩闭环 500 Hz" if self.mode == "impedance" else "servoJ 控制 500 Hz"
+        ratio = 1.0 if self.playback_mode == "preserve_time" else self.play_hz / 500
+        control = "阻抗闭环 500 Hz" if self.mode == "impedance" else "servoJ 控制 500 Hz"
         self.ui.label_TrajectoryTiming.setText(
-            f"文件 500 Hz · 播放 {self.play_hz / 500:.2f} 倍 · {control}")
+            f"文件 500 Hz · 速度 {ratio:.3g} 倍 · {control}")
         if t is None:
             self.ui.label_TrajectoryInfo.setText("尚未加载有效的 19 列无负载轨迹")
         else:
@@ -153,8 +166,8 @@ class TrajectoryPanel(QtCore.QObject):
                 motion = f"{len(axes)} 轴联动（" + "、".join(f"J{axis+1}" for axis in axes) + "）"
             else:
                 motion = "六轴保持"
-            ratio = self.play_hz / t.sample_hz
-            detail = (f"{motion} · {duration:g} s · {len(t.rows)} 点 · "
+            ratio = t.speed_ratio(self.play_hz)
+            detail = (f"{motion} · {duration:g} s · 原始 {len(t.rows)} 点 → 播放 {t.point_count(self.play_hz)} 点 · "
                       f"六轴最大速度峰值 {max(t.peak_speed) * ratio:.3f} rad/s")
             try:
                 self.config()
@@ -174,12 +187,16 @@ class TrajectoryPanel(QtCore.QObject):
                     f"速度峰值 {t.peak_speed[axis] * ratio:.3f} rad/s；"
                     f"加速度峰值 {t.peak_acceleration[axis] * ratio**2:.3f} rad/s²"
                     for axis in range(6))
-                + "\n控制周期内按播放时间插值；不设置相对起点的运动包络。")
+                + ("\n按原时间轴插值或抽帧；总时长不变，首末点保留，最后间隔可缩短。"
+                   if self.playback_mode == "preserve_time" else
+                   "\n按原始点顺序播放，不插值、不抽帧；速度和加速度按时间倍率换算。")
+                + "\n点间保持当前目标；控制周期不变。")
         self.changed.emit()
 
     def update_controls(self, *, ready, idle, can_stop):
         loaded = self.trajectory is not None
         for widget in (self.ui.comboBox_TrajectoryFile, self.ui.comboBox_TrajectoryMode,
+                       self.ui.comboBox_TrajectoryPlaybackMode,
                        self.ui.pushButton_TrajectoryLoad, self.ui.doubleSpinBox_TrajectoryPlayHz):
             widget.setEnabled(idle)
         self.ui.pushButton_TrajectoryMoveStart.setEnabled(ready and idle and loaded)
@@ -203,7 +220,8 @@ class TrajectoryPanel(QtCore.QObject):
         self.ui.label_TrajectoryStatus.setToolTip("日志：" + str(status.get('log_directory')))
         self.show_recording(status)
         duration = self.trajectory.duration(self.play_hz)
-        elapsed = min(duration, status.get('trajectory_row_position', 0) / self.play_hz)
+        source_hz = self.trajectory.sample_hz * self.trajectory.speed_ratio(self.play_hz)
+        elapsed = min(duration, status.get('trajectory_row_position', 0) / source_hz)
         self.ui.progressBar_Trajectory.setValue(round(elapsed / duration * 100))
         self.ui.progressBar_Trajectory.setFormat(f"{elapsed:.1f} / {duration:.1f} s")
 
@@ -319,7 +337,8 @@ class TrajectoryIntegration:
         self.set_joint_targets_readonly(True)
         self.label_TrajectoryStatus.setText('正在准备自动日志，收到实测首帧后开始播放')
         self.append_message(f"轨迹开始：{panel.trajectory.path}；{panel.mode}；"
-                            f"播放频率 {panel.play_hz:g} 行/秒，{panel.trajectory.duration(panel.play_hz):g} s")
+                            f"{panel.ui.comboBox_TrajectoryPlaybackMode.currentText()}；"
+                            f"播放频率 {panel.play_hz:g} Hz，{panel.trajectory.duration(panel.play_hz):g} s")
         self.update_buttons()
 
     def _launch_trajectory_worker(self, operation, cfg):

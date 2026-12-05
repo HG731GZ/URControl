@@ -17,10 +17,13 @@ CSV_COLUMNS = (["time_s"] + [f"q{i}_rad" for i in range(1, 7)]
 class NoLoadTrajectory:
     samples: np.ndarray
     path: str
+    playback_mode: str = "preserve_points"
     sample_hz = 500.0
     coordinate = "absolute"
 
     def __post_init__(self):
+        if self.playback_mode not in ("preserve_time", "preserve_points"):
+            raise ValueError("未知轨迹播放模式")
         data = np.array(self.samples, dtype=float, copy=True)
         if data.ndim != 2 or data.shape[1] != 19 or len(data) < 2 or not np.isfinite(data).all():
             raise ValueError("无负载轨迹须至少两行、固定 19 列，且所有数值有限")
@@ -29,9 +32,22 @@ class NoLoadTrajectory:
         q, qd, qdd = data[:, 1:7], data[:, 7:13], data[:, 13:19]
         if np.max(np.abs(data[[0, -1], 7:])) > 1e-9:
             raise ValueError("轨迹首尾速度和加速度必须为零")
-        # 文件导数用于播放速度校核和记录，须与位置差分一致。
-        if (np.max(np.abs(np.diff(q, axis=0) * self.sample_hz - (qd[:-1] + qd[1:]) / 2)) > 1e-5
-                or np.max(np.abs(np.diff(qd, axis=0) * self.sample_hz - (qdd[:-1] + qdd[1:]) / 2)) > 1e-4):
+        # 位置积分采用端点加速度修正，避免高速小幅轨迹被梯形公式的截断误差拒绝。
+        mean_velocity = ((qd[:-1] + qd[1:]) / 2
+                         - np.diff(qdd, axis=0) / (12 * self.sample_hz))
+        if len(data) >= 3:
+            # 两个时间间隔使用 Simpson 积分；首个间隔用三点二次积分锚定奇偶两组。
+            acceleration_error = np.vstack((
+                (qd[2:] - qd[:-2]) * self.sample_hz / 2
+                - (qdd[:-2] + 4 * qdd[1:-1] + qdd[2:]) / 6,
+                (qd[1] - qd[0]) * self.sample_hz
+                - (5 * qdd[0] + 8 * qdd[1] - qdd[2]) / 12,
+            ))
+        else:
+            # 两点文件没有内部节点，仍按原来的梯形积分契约检查。
+            acceleration_error = np.diff(qd, axis=0) * self.sample_hz - (qdd[:-1] + qdd[1:]) / 2
+        if (np.max(np.abs(np.diff(q, axis=0) * self.sample_hz - mean_velocity)) > 1e-5
+                or np.max(np.abs(acceleration_error)) > 1e-4):
             raise ValueError("文件中的位置、速度和加速度不一致")
         data.setflags(write=False)
         object.__setattr__(self, "samples", data)
@@ -53,16 +69,47 @@ class NoLoadTrajectory:
     def duration(self, play_hz=None):
         hz = self.sample_hz if play_hz is None else play_hz
         if not math.isfinite(hz) or hz <= 0:
-            raise ValueError("播放频率必须为正有限数，单位为行/秒")
-        return (len(self.samples) - 1) / hz
+            raise ValueError("播放频率必须为正有限数，单位为 Hz")
+        return (len(self.samples) - 1) / (self.sample_hz if self.playback_mode == "preserve_time" else hz)
+
+    def speed_ratio(self, play_hz):
+        return 1.0 if self.playback_mode == "preserve_time" else play_hz / self.sample_hz
+
+    def point_count(self, play_hz):
+        """非整周期的保时长轨迹额外保留末点，最后一个间隔缩短。"""
+        if self.playback_mode == "preserve_points":
+            return len(self.samples)
+        return math.ceil(round(self.duration(play_hz) * play_hz, 9)) + 1
+
+    def point_time(self, index, play_hz):
+        if index == self.point_count(play_hz) - 1:
+            return self.duration(play_hz)
+        return index / play_hz
+
+    def sample_point(self, index, play_hz):
+        """保点数直接读取原行；保时长在原时间轴上插值位置和导数。"""
+        eof = index == self.point_count(play_hz) - 1
+        if self.playback_mode == "preserve_points":
+            position = index
+            values = self.samples[index, 1:]
+        else:
+            position = (len(self.samples) - 1 if eof else
+                        self.point_time(index, play_hz) * self.sample_hz)
+            row = min(int(position), len(self.samples) - 2)
+            values = self.samples[row, 1:] + (position - row) * (
+                self.samples[row + 1, 1:] - self.samples[row, 1:])
+        return values[:6], values[6:12] * self.speed_ratio(play_hz), position, eof
+
+    def playback_metadata(self, play_hz):
+        return dict(playback_mode=self.playback_mode, speed_ratio=self.speed_ratio(play_hz),
+                    source_point_count=len(self.samples), playback_point_count=self.point_count(play_hz),
+                    duration_s=self.duration(play_hz))
 
     def sample(self, elapsed, play_hz):
-        """按播放时钟定位到小数行并线性插值；速度随时间倍率缩放。"""
-        position = min(max(0.0, elapsed * play_hz), len(self.samples) - 1)
-        index = min(int(position), len(self.samples) - 2)
-        values = self.samples[index, 1:] + (position - index) * (
-            self.samples[index + 1, 1:] - self.samples[index, 1:])
-        return values[:6], values[6:12] * (play_hz / self.sample_hz), position, position >= len(self.samples) - 1
+        """离线按播放时间取已到期的离散目标，点间保持当前目标。"""
+        index = (self.point_count(play_hz) - 1 if elapsed >= self.duration(play_hz) else
+                 int(max(0.0, elapsed) * play_hz))
+        return self.sample_point(index, play_hz)
 
     def at(self, elapsed, play_hz):
         self.duration(play_hz)
@@ -71,7 +118,9 @@ class NoLoadTrajectory:
 
     def validate_playback(self, config, play_hz, *, reference_source="trajectory"):
         self.duration(play_hz)
-        ratio = play_hz / self.sample_hz
+        if play_hz > 500:
+            raise ValueError("轨迹播放频率不能超过控制链路的 500 Hz")
+        ratio = self.speed_ratio(play_hz)
         vmax, amax = reference_motion_limits(config, reference_source)
         if np.any(np.abs([self.q_min, self.q_max]) > config["JOINT_POSITION_LIMIT_RAD"]):
             raise ValueError("轨迹超出绝对关节范围")
@@ -100,3 +149,26 @@ class NoLoadTrajectory:
                 raise ValueError("需要 time_s、q1_rad～q6_rad、qd1_rad_s～qd6_rad_s、qdd1_rad_s2～qdd6_rad_s2 共 19 列")
             samples = np.loadtxt(stream, delimiter=",", ndmin=2)
         return cls(samples, str(path))
+
+
+class NoLoadPlaybackCursor:
+    """按截止时间逐点交付，调度延迟时不跳点；积压超限交由后端停止。"""
+
+    def __init__(self, trajectory, play_hz, max_lag):
+        self.trajectory, self.play_hz, self.max_lag = trajectory, play_hz, max_lag
+        self.count = trajectory.point_count(play_hz)
+        self.index = -1
+        self.current = None
+
+    def due(self, elapsed):
+        return (self.index + 1 < self.count
+                and elapsed >= self.trajectory.point_time(self.index + 1, self.play_hz))
+
+    def sample(self, elapsed):
+        if self.due(elapsed):
+            scheduled = self.trajectory.point_time(self.index + 1, self.play_hz)
+            if elapsed - scheduled > self.max_lag:
+                raise RuntimeError("轨迹目标发布积压超限")
+            self.index += 1
+            self.current = self.trajectory.sample_point(self.index, self.play_hz)
+        return self.current

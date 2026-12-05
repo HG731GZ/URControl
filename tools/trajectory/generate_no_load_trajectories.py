@@ -23,15 +23,16 @@ ARM_INFLATION_M = 0.002
 ANGLE_GRID_RAD = np.deg2rad(0.01)
 MAX_SPEED_RAD_S = 0.6
 MAX_ACCEL_RAD_S2 = 1.2
-# J2、J3、J4、J5 分别向圆内的一侧运动；往返仍包含正负两种速度。
+# J2、J3 使用向外扩展 20 cm 的圆；J2 的两侧行程仍受桌面净空限制。
 PLANS = (
     ("j1", 45.0, "bilateral", (24.0, 16.0, 12.0)),
-    ("j2", 20.0, "unilateral", (8.0, 5.0, 3.5)),
-    ("j3", -5.0, "unilateral", (5.0, 3.0, 2.0)),
+    ("j2", (-4.0, 21.0), "asymmetric", (16.0, 10.0, 7.0)),
+    ("j3", 180.0, "unilateral", (40.0, 30.0, 22.0)),
     ("j4", -30.0, "unilateral", (12.0, 8.0, 5.0)),
     ("j5", 40.0, "unilateral", (12.0, 8.0, 5.0)),
     ("j6", 45.0, "bilateral", (24.0, 16.0, 12.0)),
 )
+XY_EXTENSION_BY_JOINT_M = (0.0, 0.20, 0.20, 0.0, 0.0, 0.0)
 COLUMNS = (
     ["time_s"]
     + [f"q{i}_rad" for i in range(1, 7)]
@@ -273,7 +274,7 @@ class Workspace:
                     angle = 2 * np.arctan(root.real)
                     if low < angle < high:
                         candidates.append(float(angle))
-        # 本批偏移区间在 (-pi, pi) 内，半角代换没有漏掉 pi 处的驻点。
+        # 区间内部位于 (-pi, pi)，可能出现的 ±pi 端点已单独纳入候选。
         return float(max(np.linalg.norm(center + a * np.cos(t) + b * np.sin(t)) for t in candidates))
 
     def certify_interval(self, axis, low, high):
@@ -365,13 +366,15 @@ def make_trajectory(axis, amplitude_deg, kind, periods):
                 speed_bound = abs(amplitude) * 16 / (5 * np.sqrt(5)) * omega
                 accel_bound = abs(amplitude) * 5 * omega ** 2
             else:
-                omega = np.pi / period
+                omega = (2 if kind == "asymmetric" else 1) * np.pi / period
                 s, c = np.sin(omega * t), np.cos(omega * t)
-                displacement = amplitude * s ** 4
-                velocity = amplitude * 4 * omega * s ** 3 * c
-                acceleration = amplitude * 4 * omega ** 2 * (3 * s ** 2 * c ** 2 - s ** 4)
-                speed_bound = abs(amplitude) * 3 * np.sqrt(3) / 4 * omega
-                accel_bound = abs(amplitude) * 4 * omega ** 2
+                excursion = (np.where(t <= period / 2, amplitude[1], amplitude[0])
+                             if kind == "asymmetric" else amplitude)
+                displacement = excursion * s ** 4
+                velocity = excursion * 4 * omega * s ** 3 * c
+                acceleration = excursion * 4 * omega ** 2 * (3 * s ** 2 * c ** 2 - s ** 4)
+                speed_bound = np.max(np.abs(amplitude)) * 3 * np.sqrt(3) / 4 * omega
+                accel_bound = np.max(np.abs(amplitude)) * 4 * omega ** 2
             samples = np.column_stack((displacement, velocity, acceleration))
             samples[-1] = 0.0
             chunks.append(samples)
@@ -402,8 +405,13 @@ def make_trajectory(axis, amplitude_deg, kind, periods):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
+    parser.add_argument("--joints", nargs="+", type=int, choices=range(1, 7),
+                        help="仅更新已有目录中的指定关节，其余文件与记录保留")
     args = parser.parse_args()
     workspace = Workspace()
+    original_radius = workspace.radius
+    previous = (json.loads((args.output / "manifest.json").read_text())["trajectories"]
+                if args.joints else [])
     args.output.mkdir(parents=True, exist_ok=True)
     manifest = {
         "schema": "ur5e_no_load_joint_trajectory_v1",
@@ -415,7 +423,9 @@ def main():
         "columns": COLUMNS,
         "model": "UR_Utils/universal_robots_ur5e/ur5e.xml",
         "home_flange_xyz_m": workspace.home_tcp.tolist(),
-        "tcp_xy_radius_limit_m": workspace.radius,
+        "original_tcp_xy_radius_limit_m": original_radius,
+        "tcp_xy_radius_limit_m": original_radius + max(XY_EXTENSION_BY_JOINT_M),
+        "tcp_xy_radius_limits_by_joint_m": [original_radius + d for d in XY_EXTENSION_BY_JOINT_M],
         "home_closed_pad_min_z_m": workspace.home_tip_z,
         "table_nominal_z_m": workspace.table_nominal_z,
         "table_height_uncertainty_m": TABLE_UNCERTAINTY_M,
@@ -441,11 +451,18 @@ def main():
         "trajectories": [],
     }
     for axis, (name, amplitude, kind, periods) in enumerate(PLANS):
+        if args.joints and axis + 1 not in args.joints:
+            manifest["trajectories"].append(previous[axis])
+            continue
+        workspace.radius = original_radius + XY_EXTENSION_BY_JOINT_M[axis]
         data, phases, derivative_bounds = make_trajectory(axis, amplitude, kind, periods)
         if np.any(data[:, 1:7] < workspace.model.lowerPositionLimit) or np.any(data[:, 1:7] > workspace.model.upperPositionLimit):
             raise ValueError(f"{name} 超出 MJCF 关节角范围")
         amplitude_rad = np.deg2rad(amplitude)
-        low, high = (-amplitude_rad, amplitude_rad) if kind == "bilateral" else sorted((0., amplitude_rad))
+        if kind == "asymmetric":
+            low, high = amplitude_rad
+        else:
+            low, high = (-amplitude_rad, amplitude_rad) if kind == "bilateral" else sorted((0., amplitude_rad))
         certificate = workspace.certify_interval(axis, low, high)
         inspection, tcp = workspace.inspect_samples(data[:, 1:7])
         filename = f"{name}_no_load.csv"
@@ -456,6 +473,7 @@ def main():
                             qdd_rad_s2=data[::25, 13 + axis], tcp_m=tcp[::25])
         record = {
             "file": filename, "active_joint": axis + 1, "waveform": kind,
+            "tcp_xy_radius_limit_m": workspace.radius,
             "excursion_deg": [float(np.rad2deg(low)), float(np.rad2deg(high))],
             "joint_range_deg": [float(HOME_DEG[axis] + np.rad2deg(low)), float(HOME_DEG[axis] + np.rad2deg(high))],
             "duration_s": float(data[-1, 0]), "samples": len(data),

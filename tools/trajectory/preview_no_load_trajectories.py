@@ -63,6 +63,7 @@ def preview(directory):
     fig.subplots_adjust(left=.02, right=.92, bottom=.06, top=.88, wspace=.24, hspace=.18)
     theta = np.linspace(0, 2 * np.pi, 200)
     for axis, record in enumerate(manifest["trajectories"]):
+        workspace.radius = manifest["tcp_xy_radius_limits_by_joint_m"][axis]
         ax = fig.add_subplot(2, 3, axis + 1, projection="3d")
         low, high = record["excursion_deg"]
         angle_samples = np.linspace(low, high, 121)
@@ -78,7 +79,7 @@ def preview(directory):
         ax.plot(tcp[:, 0], tcp[:, 1], tcp[:, 2], color=colors[axis], linewidth=2.5)
         ax.plot(workspace.radius * np.cos(theta), workspace.radius * np.sin(theta),
                 np.full_like(theta, workspace.table_check_z), color="#b91c1c", linestyle="--", linewidth=1)
-        ax.set(xlim=(-.65, .65), ylim=(-.65, .65), zlim=(0, .9), xlabel="X / m", ylabel="Y / m", zlabel="Z / m")
+        ax.set(xlim=(-.8, .8), ylim=(-.8, .8), zlim=(0, 1.5), xlabel="X / m", ylabel="Y / m", zlabel="Z / m")
         ax.set_box_aspect((1, 1, .85))
         ax.tick_params(labelsize=8, pad=1)
         ax.view_init(elev=26, azim=-55)

@@ -31,7 +31,24 @@ ACCELERATION_SCHEMA = {
     "received_monotonic_s": float, "t_ddq_us": int, "values_rad_s2": (float, 6),
 }
 COMPENSATED_CACHE_SCHEMA = {"status": str, "reason": str, "sample": TORQUE_SCHEMA}
+UDP_FEEDBACK_METADATA_SCHEMA = dict.fromkeys((
+    "version", "kind", "reference_source", "teleop_state", "slave_session", "fb_seq",
+    "echo_master_session", "echo_cmd_seq", "echo_t1_us", "t2_us", "t3_us",
+    "applied_master_session", "applied_cmd_seq", "t_apply_us",
+    "source_master_session", "source_cmd_seq", "t_state_us", "t_control_us",
+    "t_tau_measured_us", "t_ddq_us",
+), int)
+UDP_FEEDBACK_VALUE_SCHEMA = {
+    **dict.fromkeys(("q_actual", "qd_actual", "qdd_actual", "q_ref", "qd_ref",
+                     "q_source", "qd_source", "tau_cmd", "tau_measured", "tau_raw"), (float, 6)),
+    "gripper": (float, 3),
+}
 DATA_SCHEMAS = {
+    "udp_feedback": {
+        "send_done_us": int, "target_host": str, "target_port": int,
+        "success": bool, "error": str,
+        **UDP_FEEDBACK_METADATA_SCHEMA, **UDP_FEEDBACK_VALUE_SCHEMA,
+    },
     "robot_telemetry": {"host_monotonic_s": float, "raw": ROBOT_SCHEMA},
     "compensated_joint_torque": TORQUE_SCHEMA,
     "joint_acceleration": ACCELERATION_SCHEMA,
@@ -147,9 +164,10 @@ def decode_values(schema, row, prefix=""):
 class CsvRecordFiles:
     """由一个写线程拥有；各类型各写一张表，事件按原身份和时刻排序。"""
 
-    def __init__(self, directory, envelope, *, embedded_compensation=False):
+    def __init__(self, directory, envelope, *, embedded_compensation=False, events_table="events"):
         self.directory = Path(directory)
         self.envelope = envelope
+        self.events_table = events_table
         self.schemas = dict(DATA_SCHEMAS)
         if embedded_compensation:
             self.schemas["robot_telemetry"] = {
@@ -160,7 +178,7 @@ class CsvRecordFiles:
             kind: columns(envelope, "record_") + columns(schema)
             for kind, schema in self.schemas.items()
         }
-        self._headers["events"] = columns(envelope, "record_") + ["kind", "payload_json"]
+        self._headers[events_table] = columns(envelope, "record_") + ["kind", "payload_json"]
         self._files = ExitStack()
         self._streams = {}
         self._writers = {}
@@ -178,7 +196,7 @@ class CsvRecordFiles:
         kind = record["kind"]
         if kind in self.schemas:
             return kind, values + encode_values(self.schemas[kind], record["payload"])
-        return "events", values + [kind, json.dumps(json_value(record["payload"]),
+        return self.events_table, values + [kind, json.dumps(json_value(record["payload"]),
                                                   ensure_ascii=False, allow_nan=False, separators=(",", ":"))]
 
     def write_encoded(self, table, values):

@@ -186,7 +186,7 @@
         <widget class="QComboBox" name="comboBox_TrajectoryMode">
          <item><property name="text"><string>RTDE servoJ</string></property></item>
          <item><property name="text"><string>遥操作阻抗</string></property></item>
-         <property name="toolTip"><string>阻抗播放复用已应用的遥操作参考模型和力矩计算，目标由文件插值提供。播放频率决定轨迹推进速度，控制节拍保持原设置；运行前要求静止、位于起点且速度滑条为 100%。</string></property>
+         <property name="toolTip"><string>阻抗播放复用已应用的遥操作参考模型和力矩计算。文件目标按播放模式和频率提供，力矩闭环保持 500 Hz；运行前要求静止、位于起点且速度滑条为 100%。</string></property>
         </widget>
        </item>
        <item row="1" column="0">
@@ -214,15 +214,23 @@
        <item row="2" column="1">
         <widget class="QDoubleSpinBox" name="doubleSpinBox_TrajectoryPlayHz">
          <property name="minimum"><double>0.1</double></property>
-         <property name="maximum"><double>10000.0</double></property>
+         <property name="maximum"><double>500.0</double></property>
          <property name="decimals"><number>1</number></property>
          <property name="singleStep"><double>50.0</double></property>
          <property name="value"><double>500.0</double></property>
-         <property name="suffix"><string> Hz（行/秒）</string></property>
-         <property name="toolTip"><string>文件采样率为 500 Hz；播放 500 Hz 为原速，250 Hz 为半速。按时间插值取目标，不修改控制频率；超过运动速度或加速度限制时拒绝启动。</string></property>
+         <property name="suffix"><string> Hz</string></property>
+         <property name="toolTip"><string>文件采样率为 500 Hz。保持时间一致：按此频率插值或抽帧，总时长与速度倍率不变。保持点数一致：逐点播放，250 Hz 为半速、时长翻倍。播放频率不超过 500 Hz；运动约束仍按所选模式校核。</string></property>
         </widget>
        </item>
-       <item row="2" column="2" colspan="3">
+       <item row="2" column="2">
+        <widget class="QComboBox" name="comboBox_TrajectoryPlaybackMode">
+         <property name="toolTip"><string>保持时间一致：按原时间轴重采样，保留首末点。保持点数一致：不插值、不抽帧，只改变相邻点间隔，内部同步换算速度和加速度。</string></property>
+         <property name="currentIndex"><number>1</number></property>
+         <item><property name="text"><string>保持时间一致</string></property></item>
+         <item><property name="text"><string>保持点数一致</string></property></item>
+        </widget>
+       </item>
+       <item row="2" column="3" colspan="2">
         <widget class="QLabel" name="label_TrajectoryTiming"><property name="text"><string>文件 500 Hz · 原速 1.00 倍 · 控制节拍保持原设置</string></property><property name="wordWrap"><bool>true</bool></property></widget>
        </item>
        <item row="3" column="0" colspan="5">

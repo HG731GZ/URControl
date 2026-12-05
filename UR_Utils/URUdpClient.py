@@ -18,6 +18,7 @@ from typing import Optional, Tuple, List
 
 
 from UR_Utils.udp_events import monotonic_us, new_session, record
+from recording.udp_feedback_logger import UDPFeedbackLogger
 
 logger = logging.getLogger(__name__)
 
@@ -250,6 +251,7 @@ class URUDPClient:
         self._control_event_seq = 0
         self._control_event_reason = None
         self._send_lock = threading.Lock()
+        self._feedback_log = None
         self._last_send_time: float = 0.0
         self._send_cond = threading.Condition()
         self._pending_send = None
@@ -770,6 +772,26 @@ class URUDPClient:
         """同步发送完整快照；界面使用异步 queue_send_to。"""
         return self._send_packet(self.pack_payload(feedback), target, self._sample_info(feedback))
 
+    def start_feedback_log(self, directory, run_id):
+        """在阻抗轮次开始时绑定记录器；发送锁保证切换不会截断一次发送记录。"""
+        with self._send_lock:
+            if self._feedback_log is not None:
+                raise RuntimeError("上一轮 UDP 反馈日志尚未关闭")
+            recorder = UDPFeedbackLogger(directory, run_id)
+            self._feedback_log = recorder
+            return recorder
+
+    def stop_feedback_log(self):
+        """先与发送线程解除绑定，再在生命周期线程排空日志，不持发送锁等待磁盘。"""
+        with self._send_lock:
+            recorder, self._feedback_log = self._feedback_log, None
+        return recorder.finish()
+
+    def _record_feedback_send(self, packet, target, success, error):
+        """发送锁内只提交不可变报文及结果；主端未上线时同样记录发送尝试。"""
+        if self._feedback_log is not None:
+            self._feedback_log.record("udp_feedback", (packet, target, success, error, monotonic_us()))
+
     def _send_packet(self, payload: bytes, target: Tuple[str, int], sample_info=(0, 0, 0, 0, 0, 0, 0, 0)) -> bool:
         with self._send_lock:
             delay = self.send_interval - (time.monotonic() - self._last_send_time)
@@ -797,6 +819,7 @@ class URUDPClient:
             try:
                 sock.sendto(packet, target)
             except OSError as exc:
+                self._record_feedback_send(packet, target, False, str(exc))
                 record("udp_send", metadata=metadata, success=False, error=str(exc))
                 if not self._stop_event.is_set():
                     now = time.monotonic()
@@ -810,6 +833,7 @@ class URUDPClient:
                         logger.warning("UDP 反馈发送失败，等待后续反馈重试 (%s): %s", target, exc)
                         self._last_send_error_logged = now
                 return False
+            self._record_feedback_send(packet, target, True, "")
             record("udp_send", metadata=metadata, success=True, payload_hex=packet[4 + self.FEEDBACK_METADATA.size:-8].hex())
             self._last_send_time = time.monotonic()
             with self._cond:

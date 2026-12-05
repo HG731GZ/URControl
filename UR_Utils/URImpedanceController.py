@@ -46,6 +46,7 @@ class URImpedanceController:
         publish_torque,
         parameter_revision=None,
         wait_for_input=time.sleep,
+        udp_feedback_logging=False,
     ):
         self.ip = ip
         self.parameters = config.validate(parameters, reference_source=source)
@@ -96,7 +97,8 @@ class URImpedanceController:
                 teleop_velocity_input={
                     "source": ("UDP J1-J6" if source == "teleop" else
                                "scaled_csv_qd" if self.no_load_trajectory else "linear_position_slope"),
-                    "target_submission": "on_new_source_frame" if source == "teleop" else "100_hz",
+                    "target_submission": ("on_new_source_frame" if source == "teleop" else
+                                          "playback_points_with_hold_refresh" if self.no_load_trajectory else "100_hz"),
                     "unit": "rad/s",
                     "master_filter": "none",
                     "receiver_filter": "none",
@@ -108,6 +110,13 @@ class URImpedanceController:
                 parameter_revision=parameter_revision,
                 run_id=run_id,
                 source=source,
+                udp_feedback_log={
+                    "enabled": udp_feedback_logging,
+                    "file": "udp_feedback.csv",
+                    "metadata": "udp_feedback_metadata.json",
+                    "summary": "udp_feedback_summary.json",
+                    "writer": "父进程 UDP 发送线程提交，独立日志线程解包落盘",
+                },
                 robot_ip=ip,
                 play_hz=play_hz,
                 source_file=trajectory.path if self.no_load_trajectory else None,
@@ -215,6 +224,9 @@ class URImpedanceController:
                 )
             )
             self.logger.update_context({"file_hz": self.trajectory.sample_hz})
+            if self.no_load_trajectory:
+                self.logger.update_context(self.trajectory.playback_metadata(self.play_hz))
+                self.status.update(self.trajectory.playback_metadata(self.play_hz))
         script = config.render_script(cfg, self.run_id, self.source)
         (self.logger.directory / "control.script").write_text(script)
         self.service(self)
@@ -458,6 +470,9 @@ class URImpedanceController:
             if udp_source:
                 # 输入寄存器 29 保存上次提交的源帧号。同角度的新包也有自己的身份。
                 new_target = ready and (reference_seq == 0 or self.frame.source_seq > packet.input_int_register_29)
+                send_due = new_target or heartbeat_due
+            elif self.no_load_trajectory:
+                new_target = ready and player.due(now, seen_running)
                 send_due = new_target or heartbeat_due
             else:
                 send_due = now >= next_playback_send

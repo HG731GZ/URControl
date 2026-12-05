@@ -8,6 +8,7 @@ import time
 import numpy as np
 
 from UR_Utils.control_stop import confirm_stopped
+from UR_Utils.no_load_trajectory import NoLoadPlaybackCursor
 from recording.impedance_logger import ImpedanceLogger
 from recording.trajectory_recording import TrajectoryRecording
 
@@ -58,6 +59,8 @@ class ServoTrajectoryPlayer:
                 play_hz=self.play_hz, control_hz=c.frequency,
                 parameters=cfg, lookahead_time=c.lookahead_time, gain=c.gain,
                 duration_s=self.trajectory.duration(self.play_hz)))
+            self.logger.update_context(self.trajectory.playback_metadata(self.play_hz))
+            self._update(**self.trajectory.playback_metadata(self.play_hz))
             self.trajectory.save(directory / "trajectory.csv")
             if not self.stop_event.is_set():
                 self.recording = TrajectoryRecording(
@@ -116,6 +119,7 @@ class ServoTrajectoryPlayer:
         next_kick = started
         next_recording_check = started
         settled_since = None
+        cursor = NoLoadPlaybackCursor(trajectory, self.play_hz, cfg["PLAYBACK_MAX_LAG_S"])
         peak_interval = 0.0
         self._update(phase="RUNNING")
         while not self.stop_event.is_set():
@@ -144,7 +148,7 @@ class ServoTrajectoryPlayer:
             if (np.any(np.abs(actual) > cfg["JOINT_POSITION_LIMIT_RAD"])
                     or np.any(np.abs(velocity) > cfg["ACTUAL_MAX_QD_RAD_S"])):
                 raise RuntimeError("实测关节绝对位置或速度超限")
-            q, qd, position, eof = trajectory.sample(now - started, self.play_hz)
+            q, qd, position, eof = cursor.sample(now - started)
             with c._rtde_c_lock:
                 if self.stop_event.is_set():
                     break
@@ -164,7 +168,7 @@ class ServoTrajectoryPlayer:
             self.logger.record("reference", dict(
                 robot_timestamp_s=timestamp, elapsed_s=now-started, row_position=position,
                 q_source=q.tolist(), qd_source=qd.tolist(), interval_s=interval))
-            # 状态读取、参考插值和日志入队计入同一个控制周期，播放频率不改变 c.dt。
+            # 状态读取、离散目标和日志入队计入同一控制周期，播放频率不改变 c.dt。
             with c._rtde_c_lock:
                 c.rtde_c.waitPeriod(period)
             if eof:

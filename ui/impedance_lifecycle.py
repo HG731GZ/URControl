@@ -227,7 +227,8 @@ class ImpedanceIntegration:
             config = self.impedance_parameters.freeze()
             if origin == 'no_load':
                 kwargs['trajectory'].bind(state.q_actual, config, kwargs['play_hz'])
-            kwargs = dict(kwargs, config=config, parameter_revision=self.impedance_parameters.effective_revision)
+            kwargs = dict(kwargs, config=config, parameter_revision=self.impedance_parameters.effective_revision,
+                          udp_client=self.udp_client)
             if origin == 'teleop':
                 kwargs['initial_reference'] = master_target(snapshot, config)
                 event_seq = snapshot['control_event_seq']
@@ -345,6 +346,12 @@ class ImpedanceIntegration:
         state = self.get_robot_snapshot()
         snapshot = self.udp_client.get_monitor_snapshot()
         error = status.get('stop_error') or status.get('last_error')
+        feedback_log = status.get('udp_feedback_log')
+        if not error and feedback_log is not None:
+            if feedback_log['log_error']:
+                error = 'UDP 反馈日志：' + feedback_log['log_error']
+            elif feedback_log['log_dropped']:
+                error = f"UDP 反馈日志已丢弃 {feedback_log['log_dropped']} 条记录"
         notice = (status.get('run_id'), error)
         if self._impedance_owned and error and notice != self._impedance_notice:
             self._impedance_notice = notice

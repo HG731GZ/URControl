@@ -85,8 +85,11 @@ class ImpedanceProcess:
         log_directory=None,
         initial_reference=None,
         parameter_revision=None,
+        udp_client=None,
     ):
         self.robot_ip, self.reference_source = robot_ip, reference_source
+        self._udp_client = udp_client
+        self._udp_feedback_log = None
         self.parameters = validate(config, reference_source=reference_source)
         if reference_source not in ("trajectory", "step", "teleop"):
             raise ValueError("未知目标源")
@@ -141,6 +144,7 @@ class ImpedanceProcess:
             trajectory=trajectory,
             play_hz=self.play_hz,
             directory=str(directory),
+            udp_feedback_logging=udp_client is not None and reference_source in ("teleop", "trajectory"),
         )
         self._process = ctx.Process(
             target=_main,
@@ -188,6 +192,8 @@ class ImpedanceProcess:
                 self._status.update(phase="STOP_UNCONFIRMED", running=False)
             if self._stop_reason and not self._status.get("last_error"):
                 self._status["last_error"] = self._stop_reason
+            if self._udp_feedback_log is not None:
+                self._status["udp_feedback_log"] = self._udp_feedback_log.status()
             return deepcopy(self._status)
 
     def get_feedback_bundle(self):
@@ -214,18 +220,29 @@ class ImpedanceProcess:
             self.cancel_before_start()
             return
         self._lease.value = time.monotonic()
-        self._process.start()
+        if self._udp_client is not None and self.reference_source in ("teleop", "trajectory"):
+            self._udp_feedback_log = self._udp_client.start_feedback_log(self.directory, self.run_id)
+        try:
+            self._process.start()
+        except Exception:
+            if self._udp_feedback_log is not None:
+                self._udp_client.stop_feedback_log()
+            raise
         self._bridge = threading.Thread(target=self._bridge_loop, daemon=True)
         self._bridge.start()
 
     def _bridge_loop(self):
-        while not self._bridge_stop.wait(0.02):
-            self._lease.value = time.monotonic()
-            if self._external_event is not None and self._external_event.is_set():
-                self.request_stop()
-            self.get_status()
-            if not self._process.is_alive():
-                break
+        try:
+            while not self._bridge_stop.wait(0.02):
+                self._lease.value = time.monotonic()
+                if self._external_event is not None and self._external_event.is_set():
+                    self.request_stop()
+                self.get_status()
+                if not self._process.is_alive():
+                    break
+        finally:
+            if self._udp_feedback_log is not None:
+                self._udp_client.stop_feedback_log()
 
     def submit_reference(self, frame):
         try:
@@ -300,6 +317,6 @@ class ImpedanceProcess:
             raise RuntimeError("停止未确认，不能释放阻抗执行权")
         self._bridge_stop.set()
         if self._bridge:
-            self._bridge.join(1)
+            self._bridge.join()
         if self._process.pid:
             self._process.join(4)

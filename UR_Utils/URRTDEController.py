@@ -334,6 +334,8 @@ class URRTDEController:
                 raise RuntimeError('控制器已经关闭')
             self._require_ordinary_motion()
             trajectory.validate_playback(config, play_hz, reference_source="servoj")
+            if play_hz > self.frequency:
+                raise ValueError("轨迹播放频率不能超过 servoJ 控制频率")
             self._restore_ordinary_connection()
             self._stop_ordinary()
             player = ServoTrajectoryPlayer(self, trajectory, config, stop_event, play_hz)
@@ -350,7 +352,7 @@ class URRTDEController:
 
     def start_impedance(self, reference_source='trajectory', *, config=None, trajectory=None,
                         play_hz=None, initial_reference=None, stop_event=None, log_directory=None,
-                        parameter_revision=None, source_started=None):
+                        parameter_revision=None, source_started=None, udp_client=None):
         with self._lifecycle_lock:
             if self._is_shutdown:
                 raise RuntimeError('控制器已经关闭')
@@ -359,7 +361,7 @@ class URRTDEController:
                 self._impedance.close()
             backend = ImpedanceProcess(self.robot_ip,reference_source,config=config,trajectory=trajectory,
                 play_hz=play_hz,initial_reference=initial_reference,stop_event=stop_event,log_directory=log_directory,
-                parameter_revision=parameter_revision)
+                parameter_revision=parameter_revision, udp_client=udp_client)
             self._impedance = backend
             self._last_custom_backend = "impedance"
             try:

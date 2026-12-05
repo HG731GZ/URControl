@@ -5,6 +5,7 @@ import time
 import json
 from recording.impedance_logger import RecordWriter
 from UR_Utils.impedance_reference import JointTargetFrame
+from UR_Utils.no_load_trajectory import NoLoadTrajectory, NoLoadPlaybackCursor
 
 
 class TrajectorySource:
@@ -15,6 +16,15 @@ class TrajectorySource:
         self.previous = None
         self.sequence = 0
         self.max_lag = max_lag
+        self.cursor = (NoLoadPlaybackCursor(trajectory, play_hz, max_lag)
+                       if isinstance(trajectory, NoLoadTrajectory) else None)
+
+    def due(self, now, running):
+        """无负载目标按所选频率到期；点间每 10 ms 重申保持目标以维持源有效性。"""
+        if self.previous is None or (running and self.start_time is None):
+            return True
+        return (now - self.previous >= .01 or
+                (running and self.cursor.due(now - self.start_time)))
 
     def sample(self, now, running):
         if running and self.start_time is None:
@@ -27,7 +37,8 @@ class TrajectorySource:
             q, pos, eof = self.trajectory.at(elapsed, self.play_hz)
             qd = None
         else:
-            q, qd, pos, eof = self.trajectory.sample(elapsed, self.play_hz)
+            q, qd, pos, eof = (self.cursor.sample(elapsed) if self.cursor is not None else
+                              self.trajectory.sample(elapsed, self.play_hz))
             # 渐入阶段只保持起点，播放时钟与同帧速度一起从 RUNNING 开始。
             if not running:
                 qd = (0.0,) * 6

@@ -199,9 +199,9 @@ gripper = values[60:63]
 
 ## 9. 工程入口与验证边界
 
-- 正常入口：[main.py](../main.py)。不保存 UDP 逐包/采样日志，协议字段照常发送。
+- 正常入口：[main.py](../main.py)。阻抗遥操作和阻抗文件轨迹自动在各轮目录保存 `udp_feedback.csv`，按原有 200 Hz 节拍逐次记录实际发送尝试，主端离线也保存。全部 v5 字段从实际报文解码为独立数值列，`success/error` 区分发送结果；`send_done_us` 为调用返回后的本机单调微秒时间。普通运行不记录此表，不新增逐包接收记录。
 - 无驱动诊断：[udp_diagnostic.py](../tools/diagnostics/udp_diagnostic.py)。PyCharm 按模块 `tools.diagnostics.udp_diagnostic` 运行，默认 network/120 秒；先退出占用同一端口的主程序。主端发 v3/kind=1，收 v5/kind=1。
-- 独立诊断才写 `logs/udp/`；元数据分别记录 `command_version=3`、`feedback_version=5`。发送事件的 `metadata` 数组按 `>4B16Q` 保存，`payload_hex` 为实际线上数值区。原控制日志按各自流程保留。
+- 独立诊断才写 `logs/udp/`；元数据分别记录 `command_version=3`、`feedback_version=5`。发送事件的 `metadata` 数组按 `>4B16Q` 保存，`payload_hex` 为实际线上数值区。原控制日志按各自流程保留。阻抗反馈日志的字段和离线读取方法见 [UDP 发送反馈](../logs/日志字段说明.md#udp-发送反馈)。
 - 编解码与冻结快照：[URUdpClient.py](../UR_Utils/URUdpClient.py) 的 `UDPFeedback`、`pack`、`queue_send_to`。
 - 普通状态组：[URRTDETorqueClient.py](../UR_Utils/URRTDETorqueClient.py) 一次订阅六个字段，500 Hz，只读；界面显示开关不关闭 UDP 状态订阅。500 ms 未更新或读取失败时样本不可用。
 - 阻抗状态与参考：[URImpedanceController.py](../UR_Utils/URImpedanceController.py) 复用标准 RTDE 帧和已有冻结控制页；[impedance_process.py](../UR_Utils/impedance_process.py) 统一检查来源新鲜度并交付 IPC 快照。没有改变控制律、驱动节拍或机器人脚本采样布局。
