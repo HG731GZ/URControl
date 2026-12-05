@@ -1,4 +1,4 @@
-"""单关节无负载文件契约：绝对角度、解析导数和固定 500 Hz 时间轴。"""
+"""六轴无负载文件契约：绝对角度、解析导数和固定 500 Hz 时间轴。"""
 
 from dataclasses import dataclass
 import math
@@ -29,8 +29,6 @@ class NoLoadTrajectory:
         q, qd, qdd = data[:, 1:7], data[:, 7:13], data[:, 13:19]
         if np.max(np.abs(data[[0, -1], 7:])) > 1e-9:
             raise ValueError("轨迹首尾速度和加速度必须为零")
-        if np.count_nonzero(np.max(np.abs(q - q[0]), axis=0) > 1e-9) != 1:
-            raise ValueError("每个文件只允许一个关节运动，其余关节保持文件起点")
         # 文件导数用于播放速度校核和记录，须与位置差分一致。
         if (np.max(np.abs(np.diff(q, axis=0) * self.sample_hz - (qd[:-1] + qd[1:]) / 2)) > 1e-5
                 or np.max(np.abs(np.diff(qd, axis=0) * self.sample_hz - (qdd[:-1] + qdd[1:]) / 2)) > 1e-4):
@@ -47,8 +45,10 @@ class NoLoadTrajectory:
         return self.samples[:, 1:7]
 
     @property
-    def axis(self):
-        return int(np.argmax(np.ptp(self.rows, axis=0)))
+    def moving_axes(self):
+        """返回有位置变化的关节索引，仅供界面展示，不限制联动轴数。"""
+        return tuple(index for index, (low, high) in enumerate(zip(self.q_min, self.q_max))
+                     if high - low > 1e-9)
 
     def duration(self, play_hz=None):
         hz = self.sample_hz if play_hz is None else play_hz

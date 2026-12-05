@@ -13,7 +13,11 @@ from UR_Utils.impedance_config import snapshot, validate
 from UR_Utils.no_load_trajectory import NoLoadTrajectory
 
 
-TRAJECTORY_DIRECTORY = Path(__file__).resolve().parents[1] / "trajectories/no_load_500hz"
+TRAJECTORY_DIRECTORY = Path(__file__).resolve().parents[1] / "trajectories"
+DEFAULT_TRAJECTORY_DIRECTORIES = (
+    TRAJECTORY_DIRECTORY / "no_load_500hz",
+    TRAJECTORY_DIRECTORY / "no_load_multi_500hz",
+)
 
 
 class TrajectoryPanel(QtCore.QObject):
@@ -25,8 +29,9 @@ class TrajectoryPanel(QtCore.QObject):
         self.trajectory = None
         self.config_error = None
         self.log_directory = None
-        for path in sorted(TRAJECTORY_DIRECTORY.glob("*.csv")):
-            ui.comboBox_TrajectoryFile.addItem(path.name, str(path))
+        for directory in DEFAULT_TRAJECTORY_DIRECTORIES:
+            for path in sorted(directory.glob("*.csv")):
+                ui.comboBox_TrajectoryFile.addItem(path.name, str(path))
         ui.comboBox_TrajectoryFile.currentIndexChanged.connect(self.select_file)
         ui.comboBox_TrajectoryMode.currentIndexChanged.connect(self.describe)
         ui.doubleSpinBox_TrajectoryPlayHz.valueChanged.connect(self.describe)
@@ -57,7 +62,7 @@ class TrajectoryPanel(QtCore.QObject):
 
     def browse(self):
         path, _ = QtWidgets.QFileDialog.getOpenFileName(
-            self.ui.groupBox_Trajectory, "加载 500 Hz 单关节无负载轨迹", str(TRAJECTORY_DIRECTORY), "CSV (*.csv)")
+            self.ui.groupBox_Trajectory, "加载 500 Hz 无负载轨迹（支持多关节联动）", str(TRAJECTORY_DIRECTORY), "CSV (*.csv)")
         if path:
             path = str(Path(path).resolve())
             combo = self.ui.comboBox_TrajectoryFile
@@ -139,10 +144,18 @@ class TrajectoryPanel(QtCore.QObject):
         if t is None:
             self.ui.label_TrajectoryInfo.setText("尚未加载有效的 19 列无负载轨迹")
         else:
-            axis = t.axis
-            low, high = np.rad2deg([t.rows[:, axis].min(), t.rows[:, axis].max()])
-            detail = (f"J{axis+1} · {low:.1f}°～{high:.1f}° · {duration:g} s · {len(t.rows)} 点 · "
-                      f"速度峰值 {max(t.peak_speed) * self.play_hz / t.sample_hz:.3f} rad/s")
+            axes = t.moving_axes
+            low, high = np.rad2deg([t.q_min, t.q_max])
+            if len(axes) == 1:
+                axis = axes[0]
+                motion = f"J{axis+1} · {low[axis]:.1f}°～{high[axis]:.1f}°"
+            elif axes:
+                motion = f"{len(axes)} 轴联动（" + "、".join(f"J{axis+1}" for axis in axes) + "）"
+            else:
+                motion = "六轴保持"
+            ratio = self.play_hz / t.sample_hz
+            detail = (f"{motion} · {duration:g} s · {len(t.rows)} 点 · "
+                      f"六轴最大速度峰值 {max(t.peak_speed) * ratio:.3f} rad/s")
             try:
                 self.config()
             except ValueError as exc:
@@ -156,6 +169,11 @@ class TrajectoryPanel(QtCore.QObject):
             self.ui.label_TrajectoryInfo.setText(detail)
             self.ui.label_TrajectoryInfo.setToolTip(
                 t.path + "\n起点：" + ", ".join(f"{q:.1f}°" for q in np.rad2deg(t.rows[0]))
+                + "\n" + "\n".join(
+                    f"J{axis+1}：{low[axis]:.1f}°～{high[axis]:.1f}°；"
+                    f"速度峰值 {t.peak_speed[axis] * ratio:.3f} rad/s；"
+                    f"加速度峰值 {t.peak_acceleration[axis] * ratio**2:.3f} rad/s²"
+                    for axis in range(6))
                 + "\n控制周期内按播放时间插值；不设置相对起点的运动包络。")
         self.changed.emit()
 

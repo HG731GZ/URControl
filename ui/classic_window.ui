@@ -168,7 +168,7 @@
     </item>
     <item>
      <widget class="QGroupBox" name="groupBox_Trajectory">
-      <property name="title"><string>单关节无负载轨迹</string></property>
+      <property name="title"><string>无负载轨迹播放</string></property>
       <layout class="QGridLayout" name="gridLayout_Trajectory">
        <item row="0" column="0">
         <widget class="QLabel" name="label_TrajectoryFile"><property name="text"><string>轨迹文件</string></property></widget>
@@ -176,7 +176,7 @@
        <item row="0" column="1" colspan="2">
         <widget class="QComboBox" name="comboBox_TrajectoryFile">
          <property name="sizePolicy"><sizepolicy hsizetype="Expanding" vsizetype="Fixed"><horstretch>1</horstretch><verstretch>0</verstretch></sizepolicy></property>
-         <property name="toolTip"><string>默认读取 trajectories/no_load_500hz 下的 CSV；使用文件的绝对角度和原始时间轴。</string></property>
+         <property name="toolTip"><string>支持单轴及多关节联动轨迹。默认列出 trajectories/no_load_500hz 和 trajectories/no_load_multi_500hz 下的 CSV；使用文件的六轴绝对角度和原始时间轴。</string></property>
         </widget>
        </item>
        <item row="0" column="3">
