@@ -45,7 +45,8 @@ class WindowDisplayController(QtCore.QObject):
         # 保存 .ui 中每个控件解析后的基准字体，跨屏时始终从基准计算。
         self._fonts = [(window, QtGui.QFont(window.font()))]
         self._fonts.extend((child, QtGui.QFont(child.font()))
-                           for child in window.findChildren(QtWidgets.QWidget))
+                           for child in window.findChildren(QtWidgets.QWidget)
+                           if child.window() is window)
         self.ui.comboBox_UiScale.currentIndexChanged.connect(self._on_scale_changed)
         self.ui.checkBox_FTSwitch.toggled.connect(self._clear_force_values)
 

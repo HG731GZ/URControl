@@ -1,4 +1,4 @@
-"""主界面无负载轨迹选择、播放状态及两种控制后端的交接。"""
+"""无负载轨迹子窗口、播放状态及两种控制后端的交接。"""
 
 from pathlib import Path
 from copy import deepcopy
@@ -12,13 +12,10 @@ from PyQt5 import QtCore, QtGui, QtWidgets
 from UR_Utils.control_stop import confirm_stopped
 from UR_Utils.impedance_config import snapshot, validate
 from UR_Utils.no_load_trajectory import NoLoadTrajectory
+from ui.ui_trajectory_window import Ui_TrajectoryWindow
 
 
 TRAJECTORY_DIRECTORY = Path(__file__).resolve().parents[1] / "trajectories"
-DEFAULT_TRAJECTORY_DIRECTORIES = (
-    TRAJECTORY_DIRECTORY / "no_load_500hz",
-    TRAJECTORY_DIRECTORY / "no_load_multi_500hz",
-)
 
 
 class TrajectoryPanel(QtCore.QObject):
@@ -30,9 +27,10 @@ class TrajectoryPanel(QtCore.QObject):
         self.trajectory = None
         self.config_error = None
         self.log_directory = None
-        for directory in DEFAULT_TRAJECTORY_DIRECTORIES:
-            for path in sorted(directory.glob("*.csv")):
-                ui.comboBox_TrajectoryFile.addItem(path.name, str(path))
+        for path in sorted(TRAJECTORY_DIRECTORY.rglob("*")):
+            if path.is_file() and path.suffix.lower() == ".csv":
+                ui.comboBox_TrajectoryFile.addItem(
+                    path.relative_to(TRAJECTORY_DIRECTORY).as_posix(), str(path.resolve()))
         ui.comboBox_TrajectoryFile.currentIndexChanged.connect(self.select_file)
         ui.comboBox_TrajectoryMode.currentIndexChanged.connect(self.describe)
         ui.comboBox_TrajectoryPlaybackMode.currentIndexChanged.connect(self.select_playback_mode)
@@ -226,6 +224,20 @@ class TrajectoryPanel(QtCore.QObject):
         self.ui.progressBar_Trajectory.setFormat(f"{elapsed:.1f} / {duration:.1f} s")
 
 
+class TrajectoryWindow(QtWidgets.QWidget):
+    """非模态轨迹窗口，关闭仅隐藏，控制归属和停止流程由主窗口管理。"""
+
+    def __init__(self, parameters, parent=None):
+        super().__init__(parent, QtCore.Qt.Window)
+        self.ui = Ui_TrajectoryWindow()
+        self.ui.setupUi(self)
+        self.panel = TrajectoryPanel(self.ui, parameters, self)
+
+    def closeEvent(self, event):
+        event.ignore()
+        self.hide()
+
+
 class TrajectoryWorker(QtCore.QThread):
     def __init__(self, controller, operation, *, trajectory=None, config=None, stop_event=None, play_hz=None, parent=None):
         super().__init__(parent)
@@ -259,12 +271,22 @@ class TrajectoryIntegration:
         self._trajectory_run_mode = None
         self._trajectory_start_error = None
         self._trajectory_sync = False
-        self.trajectory_panel = TrajectoryPanel(self._ui, self.impedance_parameters, self)
+        self.trajectory_window = TrajectoryWindow(self.impedance_parameters, self)
+        self.trajectory_panel = self.trajectory_window.panel
         self.trajectory_panel.changed.connect(self._trajectory_selection_changed)
-        self.pushButton_TrajectoryStart.clicked.connect(self.on_trajectory_start)
-        self.pushButton_TrajectoryMoveStart.clicked.connect(self.on_trajectory_move_start)
-        self.pushButton_TrajectoryStop.clicked.connect(self.on_trajectory_stop)
-        self.pushButton_TrajectoryParameters.clicked.connect(self.on_impedance_tuning)
+        self.pushButton_Trajectory.clicked.connect(self.on_trajectory_window)
+        ui = self.trajectory_window.ui
+        ui.pushButton_TrajectoryStart.clicked.connect(self.on_trajectory_start)
+        ui.pushButton_TrajectoryMoveStart.clicked.connect(self.on_trajectory_move_start)
+        ui.pushButton_TrajectoryStop.clicked.connect(self.on_trajectory_stop)
+        ui.pushButton_TrajectoryParameters.clicked.connect(self.on_impedance_tuning)
+
+    def on_trajectory_window(self):
+        self.refresh_trajectory()
+        self.update_trajectory_controls()
+        self.trajectory_window.showNormal()
+        self.trajectory_window.raise_()
+        self.trajectory_window.activateWindow()
 
     def _trajectory_selection_changed(self):
         self._trajectory_run_mode = None
@@ -277,23 +299,25 @@ class TrajectoryIntegration:
                     and self.rtde_controller.get_servo_trajectory_status()['active']))
 
     def update_trajectory_controls(self):
+        active = (self.servo_trajectory_busy() or self._trajectory_sync
+                  or (self.impedance_busy() and self._impedance_origin == 'no_load'))
+        self.pushButton_Trajectory.setText('轨迹播放 · 进行中' if active else '轨迹播放')
         self.trajectory_panel.update_controls(
             ready=self.robot_ready and self.rtde_controller is not None,
             idle=self.control_source == 'idle' and not self.impedance_busy()
             and not self.servo_trajectory_busy() and not self._control_stop_failed,
-            can_stop=self.servo_trajectory_busy() or self._trajectory_sync
-            or (self.impedance_busy() and self._impedance_origin == 'no_load'))
+            can_stop=active)
 
     def on_trajectory_move_start(self):
         reason = self._idle_reason(self.get_robot_snapshot())
         if reason:
-            self.label_TrajectoryStatus.setText(reason)
+            self.trajectory_panel.ui.label_TrajectoryStatus.setText(reason)
             return
         t = self.trajectory_panel.trajectory
         if t is not None and self.move_joint(t.rows[0].tolist()):
             self._trajectory_run_mode = None
             self._trajectory_sync = True
-            self.label_TrajectoryStatus.setText('正在用低速 moveJ 定位；到达后请确认稳定，再手动点击开始播放')
+            self.trajectory_panel.ui.label_TrajectoryStatus.setText('正在用低速 moveJ 定位；到达后请确认稳定，再手动点击开始播放')
             self.update_buttons()
 
     def on_trajectory_start(self):
@@ -301,7 +325,7 @@ class TrajectoryIntegration:
         state = self.get_robot_snapshot()
         reason = self._idle_reason(state)
         if reason:
-            self.label_TrajectoryStatus.setText(reason)
+            self.trajectory_panel.ui.label_TrajectoryStatus.setText(reason)
             return
         if panel.trajectory is None:
             return
@@ -317,7 +341,7 @@ class TrajectoryIntegration:
             panel.trajectory.bind(state.q_actual, cfg, panel.play_hz,
                                   reference_source="trajectory" if panel.mode == "impedance" else "servoj")
         except ValueError as exc:
-            self.label_TrajectoryStatus.setText('未开始：' + str(exc))
+            self.trajectory_panel.ui.label_TrajectoryStatus.setText('未开始：' + str(exc))
             return
         self._trajectory_run_mode = None
         if panel.mode == 'impedance':
@@ -335,7 +359,7 @@ class TrajectoryIntegration:
         self._trajectory_run_mode = panel.mode
         panel.prepare_recording()
         self.set_joint_targets_readonly(True)
-        self.label_TrajectoryStatus.setText('正在准备自动日志，收到实测首帧后开始播放')
+        self.trajectory_panel.ui.label_TrajectoryStatus.setText('正在准备自动日志，收到实测首帧后开始播放')
         self.append_message(f"轨迹开始：{panel.trajectory.path}；{panel.mode}；"
                             f"{panel.ui.comboBox_TrajectoryPlaybackMode.currentText()}；"
                             f"播放频率 {panel.play_hz:g} Hz，{panel.trajectory.duration(panel.play_hz):g} s")
@@ -369,7 +393,7 @@ class TrajectoryIntegration:
         self.rtde_controller.request_servo_trajectory_stop()
         if self._servo_worker is None:
             self._launch_trajectory_worker('stop', self.trajectory_panel.config())
-        self.label_TrajectoryStatus.setText('正在停止轨迹，等待程序退出和连续静止确认')
+        self.trajectory_panel.ui.label_TrajectoryStatus.setText('正在停止轨迹，等待程序退出和连续静止确认')
 
     def on_trajectory_stop(self):
         if (self.servo_trajectory_busy() or self._trajectory_sync
@@ -386,7 +410,7 @@ class TrajectoryIntegration:
     def refresh_trajectory(self):
         if self._trajectory_sync and self.control_source == 'idle':
             self._trajectory_sync = False
-            self.label_TrajectoryStatus.setText('定位已停止；请确认稳定且处于轨迹起点后，再手动开始播放')
+            self.trajectory_panel.ui.label_TrajectoryStatus.setText('定位已停止；请确认稳定且处于轨迹起点后，再手动开始播放')
         if self._trajectory_run_mode is None or self.rtde_controller is None:
             return
         if self._trajectory_run_mode == 'impedance':

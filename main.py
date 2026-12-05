@@ -489,7 +489,7 @@ class MainWindow(TrajectoryIntegration, ImpedanceIntegration, QMainWindow):
                 return
             if self._trajectory_sync:
                 self._trajectory_sync = False
-                self.label_TrajectoryStatus.setText('已到轨迹起点；请确认机械臂稳定后，再点击“开始播放”')
+                self.trajectory_panel.ui.label_TrajectoryStatus.setText('已到轨迹起点；请确认机械臂稳定后，再点击“开始播放”')
             if was_sync:
                 self.append_message('主从同步完成，可显式开启 UDP 跟随')
 
@@ -981,6 +981,8 @@ class MainWindow(TrajectoryIntegration, ImpedanceIntegration, QMainWindow):
             event.ignore()
             return
         self._impedance_timer.stop()
+        self.trajectory_window.hide()
+        self.trajectory_window.deleteLater()
         if self.impedance_tuning_window is not None:
             self.impedance_tuning_window._wait_report()
             self.impedance_tuning_window.hide()

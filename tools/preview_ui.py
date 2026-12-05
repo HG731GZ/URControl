@@ -24,9 +24,7 @@ class PreviewWindow(QtWidgets.QMainWindow):
         self.ui.setupUi(self)
         self.display = WindowDisplayController(self, self.ui, self.settings)
         self._teleop_window = None
-        from ui.trajectory_playback import TrajectoryPanel
-        from ui.impedance_parameters import ImpedanceParameters
-        self.trajectory_panel = TrajectoryPanel(self.ui, ImpedanceParameters(), self)
+        self.trajectory_window = create_trajectory_preview(self)
         from UR_Utils.ur5e_visualizer import UR5eDualVisualizer
         self.robot_visualizer = UR5eDualVisualizer(
             str(Path(__file__).resolve().parents[1] / "UR_Utils/universal_robots_ur5e/ur5e.xml"),
@@ -34,6 +32,7 @@ class PreviewWindow(QtWidgets.QMainWindow):
         self.ui.verticalLayout_RobotViewport.addWidget(self.robot_visualizer.widget)
         self._configure_preview()
         self.ui.pushButton_TeleopImpedance.clicked.connect(self.open_teleop_impedance)
+        self.ui.pushButton_Trajectory.clicked.connect(self.open_trajectory)
 
     def _configure_preview(self):
         self.setWindowTitle('URControl · 离线界面预览')
@@ -44,6 +43,22 @@ class PreviewWindow(QtWidgets.QMainWindow):
             self._teleop_window = create_teleop_impedance_preview('ready')
         self._teleop_window.show()
         self._teleop_window.raise_()
+
+    def open_trajectory(self):
+        self.trajectory_window.showNormal()
+        self.trajectory_window.raise_()
+        self.trajectory_window.activateWindow()
+
+
+def create_trajectory_preview(parent=None):
+    """预览实际文件列表及窗口交互，设备操作保持禁用。"""
+    from ui.trajectory_playback import TrajectoryWindow
+    from ui.impedance_parameters import ImpedanceParameters
+
+    window = TrajectoryWindow(ImpedanceParameters(), parent)
+    window.setWindowTitle('无负载轨迹播放 · 离线预览，不连接设备')
+    window.panel.update_controls(ready=False, idle=True, can_stop=False)
+    return window
 
 
 
@@ -91,10 +106,13 @@ if __name__ == '__main__':
     parser.add_argument('--capture', type=Path, help='保存离线窗口截图后退出')
     parser.add_argument('--impedance', action='store_true', help='预览关节阻抗窗口')
     parser.add_argument('--impedance-tuning', action='store_true', help='预览 J1～J6 阶跃及往返调参窗口')
+    parser.add_argument('--trajectory', action='store_true', help='预览独立轨迹播放窗口')
     args = parser.parse_args()
     configure_high_dpi()
     app = QtWidgets.QApplication(sys.argv)
-    if args.teleop_impedance:
+    if args.trajectory:
+        window = create_trajectory_preview()
+    elif args.teleop_impedance:
         window = create_teleop_impedance_preview(args.teleop_state)
     elif args.impedance_tuning:
         from ui.impedance_tuning_window import ImpedanceTuningWindow

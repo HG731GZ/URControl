@@ -1,4 +1,4 @@
-"""从主界面和阻抗窗口的 Designer 源文件生成界面，转换生成器说明注释。"""
+"""从主界面及控制子窗口的 Designer 源文件生成界面，转换生成器说明注释。"""
 
 from pathlib import Path
 import subprocess
@@ -10,6 +10,7 @@ def generate():
     directory = Path(__file__).resolve().parent.parent / "ui"
     for name in (
         "classic_window",
+        "trajectory_window",
         "impedance_window",
         "impedance_tuning_window",
         "teleop_impedance_window",

@@ -265,7 +265,7 @@ class ImpedanceIntegration:
             self.impedance_tuning_window.start_failed(message)
         if origin == 'no_load':
             self._trajectory_start_error = message
-            self.label_TrajectoryStatus.setText('阻抗启动失败：' + message)
+            self.trajectory_panel.ui.label_TrajectoryStatus.setText('阻抗启动失败：' + message)
 
     def _launch_impedance_worker(self, operation, kwargs=None):
         worker = ImpedanceWorker(self.rtde_controller, operation, kwargs, self)
