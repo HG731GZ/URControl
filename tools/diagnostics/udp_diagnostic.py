@@ -10,7 +10,7 @@ import threading
 
 from network import udp_settings
 from utils.HighPreciseTimer import run_periodic
-from UR_Utils.URUdpClient import URUDPClient
+from UR_Utils.URUdpClient import URUDPClient, UDPFeedback
 from UR_Utils.udp_events import close_events, log_status, open_events
 
 
@@ -29,7 +29,7 @@ def begin_run(kind):
     directory = Path(__file__).resolve().parents[2] / "logs/udp" / f"{time.strftime('%Y%m%d_%H%M%S')}_{time.time_ns()}_{os.getpid()}"
     directory.mkdir(parents=True)
     (directory / "metadata.json").write_text(json.dumps(dict(
-        version=URUDPClient.VERSION, kind=kind,
+        command_version=URUDPClient.VERSION, feedback_version=URUDPClient.FEEDBACK_VERSION, kind=kind,
         local=[udp_settings.LOCAL_IP, udp_settings.LOCAL_PORT], remote=[udp_settings.REMOTE_IP, udp_settings.REMOTE_PORT], feedback_hz=udp_settings.FEEDBACK_HZ,
         clock="time.monotonic_ns() // 1000，PC 接口/缓存边界，不是设备采样时钟",
     ), ensure_ascii=False, indent=2), encoding="utf-8")
@@ -57,11 +57,11 @@ def main():
     signal.signal(signal.SIGTERM, lambda *_: stop.set())
 
     last_notice = None
-    empty = 0.0 if kind == 1 else float('nan')
+    feedback_snapshot = UDPFeedback()
 
     def feedback():
         nonlocal last_notice
-        client.queue_send_to(target, [empty]*6, 0, [empty]*3, [empty]*6, [empty]*6, 0, [empty]*6, [empty]*6)
+        client.queue_send_to(target, feedback_snapshot)
         state = client.get_monitor_snapshot()
         notice = (state['link_event_count'], state['slave_session'], state['send_last_error'])
         if notice != last_notice:
@@ -74,10 +74,11 @@ def main():
     try:
         client.start()
         timer.start()
-        print(f'无驱动 UDP 联调：{args.mode}，kind={kind}，主端须使用相同 kind', flush=True)
+        print(f'无驱动 UDP 联调：{args.mode}，kind={kind}，主端须使用相同 kind；'
+              f'命令 v{URUDPClient.VERSION} / 反馈 v{URUDPClient.FEEDBACK_VERSION}', flush=True)
         print(f'运行 {args.duration:g} 秒后自动结束并保存日志', flush=True)
         print(f'{client.bind_host}:{client.bind_port} → {target}，'
-              f'{udp_settings.FEEDBACK_HZ} Hz，392 B；Ctrl+C 退出', flush=True)
+              f'{udp_settings.FEEDBACK_HZ} Hz，648 B；Ctrl+C 退出', flush=True)
         print(f'记录目录：{directory}', flush=True)
         run_periodic(udp_settings.FEEDBACK_HZ, stop, feedback)
     finally:

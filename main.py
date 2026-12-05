@@ -27,7 +27,7 @@ from UR_Utils.URRTDEController import URRTDEController
 from UR_Utils.URRTDETorqueClient import URRTDETorqueClient
 from UR_Utils.URCompensatedTorqueReader import URCompensatedTorqueReader
 from UR_Utils.URTcpClient import URTcpError
-from UR_Utils.URUdpClient import URUDPClient, UDPControlMode, TeleopState
+from UR_Utils.URUdpClient import URUDPClient, UDPControlMode, TeleopState, UDPFeedback
 from UR_Utils.ur5e_visualizer import UR5eDualVisualizer
 
 UR_REAL_IP = '192.168.3.15'
@@ -73,6 +73,7 @@ class MainWindow(TrajectoryIntegration, ImpedanceIntegration, QMainWindow):
         self.realtime_client = None
         self.rtde_controller = None
         self.torque_client = None
+        self._raw_subscription_failed = False
         self.compensated_torque_client = None
         self._udp_snapshot_lock = threading.Lock()
         self._udp_samples_enabled = False
@@ -297,6 +298,7 @@ class MainWindow(TrajectoryIntegration, ImpedanceIntegration, QMainWindow):
                 client.close()
                 setattr(self, name, None)
         self.connected_ip = None
+        self._raw_subscription_failed = False
         self._robot_connection_error = None
         self.robot_state = None
         self.robot_ready = False
@@ -648,7 +650,7 @@ class MainWindow(TrajectoryIntegration, ImpedanceIntegration, QMainWindow):
             return
         try:
             self.rtde_controller.track_joint(command.q_arm, dq_max=1, source_seq=source_seq,
-                                             udp_identity=(command.master_session, command.cmd_seq))
+                                             udp_identity=(command.master_session, command.cmd_seq), udp_qd=command.qd_arm)
         except (RuntimeError, OSError, RTDEException, ValueError) as exc:
             self.on_stop_control()
             self.append_message(f'UDP 目标提交失败：{exc}')
@@ -681,19 +683,21 @@ class MainWindow(TrajectoryIntegration, ImpedanceIntegration, QMainWindow):
             self.rtde_controller.set_speed_slider(speed_percent / 100)
 
     def update_torque_subscription(self):
-        """UDP 反馈、显示和遥测共用补偿力矩采样，raw 显示按需订阅。"""
+        """UDP 需要同帧位置、速度、目标和 raw 力矩；显示开关不关闭采样。"""
         source_text = ('raw：实际电流换算关节力矩，保留重力、摩擦等分量。'
                        if SHOW_RAW_JOINT_TORQUES else
                        'UR 内部补偿关节力矩：未滤波、未过死区。无有效当前测量时留空。')
         self.checkBox_FTSwitch.setToolTip(source_text + ' 取消勾选显示 TCP 广义力。')
-        enabled = self.checkBox_FTSwitch.isChecked() and self.robot_ready and SHOW_RAW_JOINT_TORQUES
-        if enabled and self.torque_client is None:
+        enabled = self.robot_ready
+        if not enabled:
+            self._raw_subscription_failed = False
+        if enabled and self.torque_client is None and not self._raw_subscription_failed:
             try:
                 self.torque_client = URRTDETorqueClient(self.connected_ip, UR_RTDE_FREQ_HZ)
                 self.torque_client.start_reader_thread()
             except (OSError, RTDEException, RuntimeError, ValueError) as exc:
-                self.checkBox_FTSwitch.setChecked(False)
-                self.append_message(f'力矩订阅失败：{exc}')
+                self._raw_subscription_failed = True
+                self.append_message(f'UDP 同帧状态/raw 力矩订阅失败，重连后再试：{exc}')
         elif not enabled and self.torque_client is not None:
             self.torque_client.close()
             self.torque_client = None
@@ -717,34 +721,22 @@ class MainWindow(TrajectoryIntegration, ImpedanceIntegration, QMainWindow):
             self._queue_udp_feedback()
 
     def _queue_udp_feedback(self):
-        """连接驱动前也按 200 Hz 发包；缺测量用 NaN 和零时刻明确标识。"""
-        realtime = self.realtime_client if self._udp_samples_enabled else None
-        snapshot = None if realtime is None else realtime.get_snapshot()
-        valid = (snapshot is not None and snapshot['state'] is not None and snapshot['error'] is None
-                 and time.monotonic() - snapshot['received_monotonic'] <= ROBOT_STATE_TIMEOUT_S)
-        state = snapshot['state'] if valid else None
-        q = [float('nan')] * 6 if state is None else list(state.q_actual)
-        dq = [float('nan')] * 6 if state is None else list(state.qd_actual)
-        t_qdq = snapshot['t_qdq_us'] if valid else 0
-        fb = self.get_gripper_feedback() if self._udp_samples_enabled else None
-        gripper_values = [float('nan')] * 3 if fb is None else [fb.open, fb.current, fb.position]
+        """四组来源各保留原时间；即使未连接驱动，也按本地节拍发送缺测反馈。"""
+        raw_reader = self.torque_client if self._udp_samples_enabled else None
+        standard = None if raw_reader is None else raw_reader.get_snapshot()
         controller = self.rtde_controller if self._udp_samples_enabled else None
-        torque, teleop_state, acceleration = None, TeleopState.OFF, None
-        t_tau = t_ddq = t_tau_measured = 0
-        measured = None
-        event = None
-        if controller is not None:
-            ordinary_following = self.control_source == 'udp'
-            torque, teleop_state, acceleration, t_tau, t_ddq, event, measured, t_tau_measured = controller.get_udp_feedback(
-                self.compensated_torque_client, ordinary_following=ordinary_following)
-        self.udp_client.note_applied(event)
-        tau_arm = [float('nan')] * 6 if torque is None else torque
-        qdd_arm = [float('nan')] * 6 if acceleration is None else acceleration
-        tau_measured_arm = [float('nan')] * 6 if measured is None else measured
-        self.udp_client.queue_send_to(
-            (UDP_REMOTE_IP, UDP_REMOTE_PORT), q, UDPControlMode.OFF,
-            gripper_values, dq, tau_arm, teleop_state, qdd_arm, tau_measured_arm,
-            sample_times=(t_qdq, t_tau, t_ddq, t_tau_measured))
+        if controller is None:
+            samples = dict(standard=standard, control=None, measured=None, acceleration=None,
+                           reference_source=0, teleop_state=TeleopState.OFF, applied=None)
+        else:
+            samples = controller.get_udp_feedback(
+                self.compensated_torque_client, ordinary_following=self.control_source == 'udp',
+                standard_sample=standard)
+        self.udp_client.note_applied(samples.pop('applied'))
+        fb = self.get_gripper_feedback() if self._udp_samples_enabled else None
+        gripper = (float('nan'),) * 3 if fb is None else (fb.open, fb.current, fb.position)
+        feedback = UDPFeedback.from_samples(**samples, gripper=gripper)
+        self.udp_client.queue_send_to((UDP_REMOTE_IP, UDP_REMOTE_PORT), feedback)
 
     def update_robot_view(self):
         command = self.get_udp_snapshot()

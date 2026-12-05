@@ -298,10 +298,11 @@ class URImpedanceController:
         last_phase = None
         backlog_since = None
         reference_seq = heartbeat = 0
+        submitted_udp = {}
         last_adopted = 0
         last_torque_seq = 0
         last_acceleration_seq = 0
-        torques = {"measured": None, "command": None, "acceleration": None, "applied": None}
+        torques = {"standard": None, "measured": None, "command": None, "acceleration": None, "applied": None}
         torques_updated = False
         player = None
         ready = False
@@ -326,6 +327,12 @@ class URImpedanceController:
                 if state.timestamp <= last_timestamp:
                     continue
                 sample_us = monotonic_us()
+                torques["standard"] = {
+                    "actual_q": list(state.actual_q), "actual_qd": list(state.actual_qd),
+                    "actual_current_as_torque": list(state.actual_current_as_torque),
+                    "t_state_us": sample_us, "received_monotonic_s": sample_us / 1e6,
+                }
+                torques_updated = True
                 last_timestamp = state.timestamp
                 last_feedback = now
                 measured = protocol.decode_compensated_torque(state, self.run_id, last_torque_seq, now)
@@ -367,9 +374,17 @@ class URImpedanceController:
                 new_sample = sample is not None and sample["cycle_seq"] != last_cycle
                 if new_sample:
                     last_cycle = sample["cycle_seq"]
+                    adopted_seq = sample["adopted_reference_seq"]
+                    udp_source_sample = submitted_udp.get(adopted_seq)
+                    # 已跳过的提交不会再出现在更新的冻结页；保留当前采纳及尚待采纳的提交。
+                    for sequence in list(submitted_udp):
+                        if sequence < adopted_seq:
+                            del submitted_udp[sequence]
                     commanding = sample["phase"] in ("RAMPING", "RUNNING", "ENDING") and not sample["final"]
                     torques["command"] = (
-                        {"values_nm": sample["tau_cmd"], "received_monotonic_s": now, "t_tau_us": sample_us}
+                        {"values_nm": sample["tau_cmd"], "q_ref": sample["q_ref"], "qd_ref": sample["qd_ref"],
+                         "received_monotonic_s": sample_us / 1e6, "t_tau_us": sample_us,
+                         "udp_source": udp_source_sample}
                         if commanding and state.runtime_state == 2 else None
                     )
                     torques_updated = True
@@ -546,6 +561,9 @@ class URImpedanceController:
                     self.status["source_age_s"] = age
                 self._send(packet)
                 if udp_source and new_target:
+                    submitted_udp[reference_seq] = dict(
+                        master_session=frame.udp_identity[0], cmd_seq=frame.udp_identity[1],
+                        q_source=frame.q_rad, qd_source=frame.qd_rad_s)
                     event = applied_event(frame.udp_identity, frame.q_rad, "impedance.send_prepared 返回成功")
                     torques["applied"] = event
                     self.status["udp_applied"] = event

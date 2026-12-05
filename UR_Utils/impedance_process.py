@@ -198,7 +198,7 @@ class ImpedanceProcess:
                 self._latest_torque = value
             bundle = self._latest_torque
         if bundle is None:
-            return dict(measured=None, command=None, acceleration=None, applied=None)
+            return dict(standard=None, measured=None, command=None, acceleration=None, applied=None)
         running = not self._event.is_set() and self._process.is_alive()
         now = time.monotonic()
         return {kind: sample if kind == "applied" or (running and sample is not None and

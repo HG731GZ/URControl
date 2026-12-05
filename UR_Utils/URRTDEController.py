@@ -4,6 +4,7 @@ from functools import wraps
 from copy import deepcopy
 import time
 from UR_Utils.udp_events import monotonic_us, applied_event
+from collections import deque
 import threading
 from typing import Optional, Sequence, Literal
 
@@ -143,6 +144,8 @@ class URRTDEController:
         self._udp_target_identity = (0, 0)
         self._udp_target_cmd_seq = -1
         self._udp_applied = None
+        self._udp_source_history = deque()
+        self._udp_target_qd = None
         self._target_q: Optional[np.ndarray] = None
 
         self._cmd_seq = 0
@@ -288,6 +291,8 @@ class URRTDEController:
                 if self._initial_actual_tcp_pose is None:
                     self._initial_actual_tcp_pose = pose_now.copy()
                 self._target_q = None
+                self._udp_source_history.clear()
+                self._udp_applied = None
                 self._last_actual_q = q_now.copy()
                 self._last_commanded_q = q_now.copy()
                 self._last_target_q = q_now.copy()
@@ -529,6 +534,7 @@ class URRTDEController:
         *,
         source_seq: Optional[int] = None,
         udp_identity=(0, 0),
+        udp_qd=None,
     ) -> None:
         """
         闭环跟踪输入关节角 q。
@@ -543,8 +549,11 @@ class URRTDEController:
             source_seq:
                 主端原始帧身份；相同缓存重复提交必须保留同一序号。
                 阻抗停止后的主端帧不会自动恢复普通运动，需要先显式 start()。
+            udp_qd:
+                同一主端命令的原始六轴速度，仅用于反馈关联，不改变普通位置跟随控制。
         """
         q = self._parse_vec6(q, "q")
+        source_qd = None if tuple(udp_identity) == (0, 0) else tuple(self._parse_vec6(udp_qd, "udp_qd"))
         new_dq_max = self._parse_dq_max(dq_max) if dq_max is not None else None
 
         with self._lifecycle_lock:
@@ -565,6 +574,7 @@ class URRTDEController:
                 self._target_reached = False
                 self._cmd_seq += 1
                 self._udp_target_identity = tuple(udp_identity)
+                self._udp_target_qd = source_qd
                 self._udp_target_cmd_seq = self._cmd_seq
                 self._last_error = None
 
@@ -1043,12 +1053,8 @@ class URRTDEController:
         sample = None if backend is None else backend.get_feedback_snapshot("command")
         return None if sample is None else sample["values_nm"]
 
-    def get_udp_torques(self, compensated_reader):
-        """读取反馈帧中的六轴力矩。"""
-        return self.get_udp_feedback(compensated_reader, ordinary_following=False)[0]
-
-    def get_udp_feedback(self, compensated_reader, *, ordinary_following):
-        """冻结各源当前快照；数值、原更新时间和最近采用共同返回。"""
+    def get_udp_feedback(self, compensated_reader, *, ordinary_following, standard_sample):
+        """按实际来源交付四组样本；参考模型与命令力矩取同一冻结控制页。"""
         events = [self._udp_applied]
         backend = self._impedance
         bundle = None
@@ -1060,27 +1066,31 @@ class URRTDEController:
         event = max((item for item in events if item is not None),
                     key=lambda item: item["t_apply_us"], default=None)
         if status is not None and status["active"]:
-            teleop = (backend.reference_source == "teleop" and not backend.stop_requested
-                      and status["phase"] in ("RAMPING", "RUNNING", "ENDING"))
-            state = TeleopState.IMPEDANCE if teleop else TeleopState.OFF
-            torque = bundle["command"]
-            measured = bundle["measured"]
-            acceleration = bundle["acceleration"] if (not backend.stop_requested and
-                status["phase"] in ("RAMPING", "RUNNING", "ENDING")) else None
-            return (None if torque is None else torque["values_nm"], state,
-                    None if acceleration is None else acceleration["values_rad_s2"],
-                    0 if torque is None else torque["t_tau_us"],
-                    0 if acceleration is None else acceleration["t_ddq_us"], event,
-                    None if measured is None else measured["values_nm"],
-                    0 if measured is None else measured["t_tau_us"])
-        state = TeleopState.RTDE_FOLLOW if ordinary_following and self._running.is_set() else TeleopState.OFF
+            commanding = (not backend.stop_requested
+                          and status["phase"] in ("RAMPING", "RUNNING", "ENDING"))
+            teleop = backend.reference_source == "teleop" and commanding
+            return dict(standard=bundle["standard"],
+                        control=bundle["command"] if commanding else None,
+                        measured=bundle["measured"],
+                        acceleration=bundle["acceleration"] if commanding else None,
+                        reference_source=2,
+                        teleop_state=TeleopState.IMPEDANCE if teleop else TeleopState.OFF,
+                        applied=event)
         sample = None if compensated_reader is None else compensated_reader.get_snapshot()["sample"]
         if sample is not None and sample["source"] == "impedance_get_joint_torques":
             sample = None
-        return (None if sample is None else sample["values_nm"], state, None,
-                0 if sample is None else sample["t_tau_us"], 0, event,
-                None if sample is None else sample["values_nm"],
-                0 if sample is None else sample["t_tau_us"])
+        source = None
+        if ordinary_following and self._running.is_set() and standard_sample is not None:
+            with self._lock:
+                source = next((item for item in reversed(self._udp_source_history)
+                               if item["t_submit_us"] <= standard_sample["t_state_us"]), None)
+        control = None if standard_sample is None else dict(
+            q_ref=standard_sample["target_q"], qd_ref=standard_sample["target_qd"],
+            values_nm=[float('nan')] * 6, t_tau_us=standard_sample["t_state_us"], udp_source=source)
+        return dict(standard=standard_sample, control=control, measured=sample,
+                    acceleration=None, reference_source=1,
+                    teleop_state=TeleopState.RTDE_FOLLOW if ordinary_following and self._running.is_set()
+                    else TeleopState.OFF, applied=event)
 
     def stop_raw_torque_stream(self) -> None:
         """停止关节力矩订阅；下次读取时重新建立连接。"""
@@ -1157,6 +1167,7 @@ class URRTDEController:
                 "target_tcp_dq_max": self._target_tcp_dq_max,
                 "pending_tcp_cmd_seq": self._pending_tcp_cmd_seq,
                 "udp_identity": self._udp_target_identity if self._udp_target_cmd_seq == self._cmd_seq else (0, 0),
+                "udp_qd": self._udp_target_qd,
                 "cmd_seq": self._cmd_seq,
                 "loop_count": self._loop_count,
                 "servo_count": self._servo_count,
@@ -1392,9 +1403,20 @@ class URRTDEController:
                 if accepted:
                     identity = snap["udp_identity"]
                     if identity != (0, 0):
-                        previous = self._udp_applied
-                        if previous is None or identity != (previous["applied_master_session"], previous["applied_cmd_seq"]):
-                            self._udp_applied = applied_event(identity, q_cmd, "rtde_control.servoJ 返回成功")
+                        with self._lock:
+                            previous = self._udp_applied
+                            if previous is None or identity != (previous["applied_master_session"], previous["applied_cmd_seq"]):
+                                event = applied_event(identity, q_cmd, "rtde_control.servoJ 返回成功")
+                                self._udp_applied = event
+                                self._udp_source_history.append(dict(
+                                    master_session=identity[0], cmd_seq=identity[1],
+                                    q_source=tuple(snap["target_q"]), qd_source=snap["udp_qd"],
+                                    t_submit_us=event["t_apply_us"]))
+                                # 覆盖状态缓存有效期，并保留期限之前最后一个仍可能保持的目标。
+                                cutoff = event["t_apply_us"] - 500_000
+                                while (len(self._udp_source_history) > 1
+                                       and self._udp_source_history[1]["t_submit_us"] < cutoff):
+                                    self._udp_source_history.popleft()
 
                 with self._lock:
                     self._servo_count += 1
@@ -1552,6 +1574,7 @@ class URRTDEController:
                 "pending_tcp_cmd_seq": self._pending_tcp_cmd_seq,
                 "pending_tcp_servo_deadline": self._pending_tcp_servo_deadline,
                 "udp_identity": self._udp_target_identity if self._udp_target_cmd_seq == self._cmd_seq else (0, 0),
+                "udp_qd": self._udp_target_qd,
                 "cmd_seq": self._cmd_seq,
                 "loop_count": self._loop_count,
                 "servo_count": self._servo_count,
