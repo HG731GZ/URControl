@@ -1,4 +1,4 @@
-"""异步 UDP v2：独立收包、周期反馈、同帧回显以及逐包事件；布局见 UDP反馈协议.md。"""
+"""异步 UDP v3：独立收包、周期反馈、同帧回显以及逐包事件；布局见 network/UDP通信协议.md。"""
 
 from __future__ import annotations
 
@@ -121,7 +121,7 @@ class URUDPClient:
         print(cmd.q_arm, cmd.mode, cmd.q_gripper)
 
     # 将从端实测状态发往主端
-    client.send_to(('192.168.1.100', 6005), q_arm, UDPControlMode.OFF, q_gripper, qd_arm, tau_arm, teleop_state, qdd_arm)
+    client.send_to(('192.168.1.100', 6005), q_arm, UDPControlMode.OFF, q_gripper, qd_arm, tau_arm, teleop_state, qdd_arm, tau_measured_arm)
 
     client.stop()
     """
@@ -133,13 +133,14 @@ class URUDPClient:
     FOOTER_SIZE = 4
     CRC_SIZE = 4
 
-    FEEDBACK_FORMAT = "!6dB3d6d6dB6d"
+    VERSION = 3
+    FEEDBACK_FORMAT = "!6dB3d6d6dB6d6d"
     DATA_FORMAT = "!6dB3d6d"
     DATA_SIZE = struct.calcsize(DATA_FORMAT)  # 121
 
     DATA_OFFSET = HEADER_SIZE                 # 4
     COMMAND_EXTENSION = struct.Struct(">BB3Q")
-    FEEDBACK_EXTENSION = struct.Struct(">BB13Q")
+    FEEDBACK_EXTENSION = struct.Struct(">BB14Q")
     CRC_OFFSET = DATA_OFFSET + DATA_SIZE + COMMAND_EXTENSION.size  # 151
     FOOTER_OFFSET = CRC_OFFSET + CRC_SIZE     # 155
     PACKET_SIZE = FOOTER_OFFSET + FOOTER_SIZE # 159
@@ -321,8 +322,8 @@ class URUDPClient:
         if expected != zlib.crc32(data) & 0xFFFFFFFF:
             raise ValueError("UDP CRC 校验失败")
         version, kind, session, seq, t1 = self.COMMAND_EXTENSION.unpack(data[self.DATA_SIZE:])
-        if version != 2 or kind not in (0, 1) or session == 0 or seq == 0:
-            raise ValueError("UDP v2 版本、模式或会话/序号无效")
+        if version != self.VERSION or kind not in (0, 1) or session == 0 or seq == 0:
+            raise ValueError("UDP v3 版本、模式或会话/序号无效")
         payload = data[:self.DATA_SIZE]
         if kind == 1 and payload != bytes(self.DATA_SIZE):
             raise ValueError("网络诊断业务载荷必须全零")
@@ -666,11 +667,11 @@ class URUDPClient:
 
     @classmethod
     def pack_command(cls, q_arm, mode, q_gripper, qd_arm, *, master_session, cmd_seq, t1_us, kind=0):
-        """将人工主端的同帧位置和速度打包为 159 字节 v2 指令。"""
+        """将人工主端的同帧位置和速度打包为 159 字节 v3 指令。"""
         data = struct.pack(cls.DATA_FORMAT, *q_arm, mode, *q_gripper, *qd_arm)
         if kind == 1:
             data = bytes(cls.DATA_SIZE)
-        return cls._wrap_data(data + cls.COMMAND_EXTENSION.pack(2, kind, master_session, cmd_seq, t1_us))
+        return cls._wrap_data(data + cls.COMMAND_EXTENSION.pack(cls.VERSION, kind, master_session, cmd_seq, t1_us))
 
     @classmethod
     def _wrap_data(cls, data):
@@ -678,24 +679,24 @@ class URUDPClient:
         return cls.HEADER + data + crc + cls.FOOTER
 
     @classmethod
-    def pack(cls, q_arm, mode, q_gripper, qd_arm, tau_arm, teleop_state, qdd_arm, *, extension):
-        """离线编码完整 v2 反馈；在线发送由发送线程临近 sendto 取 t3。"""
-        data = cls.pack_payload(q_arm, mode, q_gripper, qd_arm, tau_arm, teleop_state, qdd_arm)
+    def pack(cls, q_arm, mode, q_gripper, qd_arm, tau_arm, teleop_state, qdd_arm, tau_measured_arm, *, extension):
+        """离线编码完整 v3 反馈；在线发送由发送线程临近 sendto 取 t3。"""
+        data = cls.pack_payload(q_arm, mode, q_gripper, qd_arm, tau_arm, teleop_state, qdd_arm, tau_measured_arm)
         if extension[1] == 1:
             data = bytes(struct.calcsize(cls.FEEDBACK_FORMAT))
         return cls._wrap_data(data + cls.FEEDBACK_EXTENSION.pack(*extension))
 
     @classmethod
-    def pack_payload(cls, q_arm, mode, q_gripper, qd_arm, tau_arm, teleop_state, qdd_arm) -> bytes:
-        """将实际关节角、夹爪、轴速度、关节力矩、遥操作状态及实际加速度打包为 218 字节原业务载荷。"""
-        if (len(q_arm), len(qd_arm), len(tau_arm), len(qdd_arm)) != (6, 6, 6, 6):
-            raise ValueError("关节角、关节速度、关节力矩和关节加速度各需六轴数据")
+    def pack_payload(cls, q_arm, mode, q_gripper, qd_arm, tau_arm, teleop_state, qdd_arm, tau_measured_arm) -> bytes:
+        """将状态、原力矩及独立补偿实测力矩打包为 266 字节业务载荷。"""
+        if (len(q_arm), len(qd_arm), len(tau_arm), len(qdd_arm), len(tau_measured_arm)) != (6, 6, 6, 6, 6):
+            raise ValueError("关节角、速度、两类力矩和加速度各需六轴数据")
         if len(q_gripper) != 3:
             raise ValueError(f"q_gripper 长度必须为 3，实际 {len(q_gripper)}")
         if not (0 <= mode <= 255):
             raise ValueError(f"mode 必须在 0-255 之间，实际 {mode}")
 
-        data = struct.pack(cls.FEEDBACK_FORMAT, *q_arm, mode, *q_gripper, *qd_arm, *tau_arm, TeleopState(teleop_state), *qdd_arm)
+        data = struct.pack(cls.FEEDBACK_FORMAT, *q_arm, mode, *q_gripper, *qd_arm, *tau_arm, TeleopState(teleop_state), *qdd_arm, *tau_measured_arm)
         return data
 
     def send_to(
@@ -707,7 +708,7 @@ class URUDPClient:
         qd_arm: List[float],
         tau_arm: List[float],
         teleop_state: TeleopState,
-        qdd_arm: List[float],
+        qdd_arm: List[float], tau_measured_arm: List[float],
     ) -> bool:
         """
         同步发送，网络失败返回 False 并记录发送错误；界面应使用 queue_send_to()。
@@ -716,13 +717,13 @@ class URUDPClient:
         ----------
         target:
             (ip, port) 目标地址。
-        q_arm, mode, q_gripper, qd_arm, tau_arm, teleop_state, qdd_arm:
+        q_arm, mode, q_gripper, qd_arm, tau_arm, teleop_state, qdd_arm, tau_measured_arm:
             控制数据，见 pack()。
         """
-        packet = self.pack_payload(q_arm, mode, q_gripper, qd_arm, tau_arm, teleop_state, qdd_arm)
+        packet = self.pack_payload(q_arm, mode, q_gripper, qd_arm, tau_arm, teleop_state, qdd_arm, tau_measured_arm)
         return self._send_packet(packet, target)
 
-    def _send_packet(self, payload: bytes, target: Tuple[str, int], sample_times=(0, 0, 0)) -> bool:
+    def _send_packet(self, payload: bytes, target: Tuple[str, int], sample_times=(0, 0, 0, 0)) -> bool:
         with self._send_lock:
             delay = self.send_interval - (time.monotonic() - self._last_send_time)
             if self._stop_event.wait(max(0.0, delay)):
@@ -744,10 +745,10 @@ class URUDPClient:
                 slave_session, fb_seq = self.slave_session, self._fb_seq
             if self.kind == 1:
                 payload = bytes(struct.calcsize(self.FEEDBACK_FORMAT))
-                sample_times = (0, 0, 0)
+                sample_times = (0, 0, 0, 0)
             # 快照已冻结；只剩扩展打包和 CRC，不能把入队时刻当作发送时刻。
             t3_us = monotonic_us()
-            extension = (2, self.kind, slave_session, fb_seq, *echo, t3_us, *applied, *sample_times)
+            extension = (self.VERSION, self.kind, slave_session, fb_seq, *echo, t3_us, *applied, *sample_times)
             packet = self._wrap_data(payload + self.FEEDBACK_EXTENSION.pack(*extension))
             try:
                 sock.sendto(packet, target)
@@ -778,11 +779,11 @@ class URUDPClient:
     def queue_send_to(
         self, target: Tuple[str, int], q_arm: List[float], mode: int,
         q_gripper: List[float], qd_arm: List[float], tau_arm: List[float], teleop_state: TeleopState,
-        qdd_arm: List[float],
-        *, max_age: float = 0.5, sample_times=(0, 0, 0),
+        qdd_arm: List[float], tau_measured_arm: List[float],
+        *, max_age: float = 0.5, sample_times=(0, 0, 0, 0),
     ) -> bool:
         """提交最新反馈；等待超过 max_age 秒则丢弃。True 不代表远端已收到。"""
-        packet = self.pack_payload(q_arm, mode, q_gripper, qd_arm, tau_arm, teleop_state, qdd_arm)
+        packet = self.pack_payload(q_arm, mode, q_gripper, qd_arm, tau_arm, teleop_state, qdd_arm, tau_measured_arm)
         with self._send_cond:
             if self._sock is None or self._stop_event.is_set():
                 return False

@@ -1064,18 +1064,23 @@ class URRTDEController:
                       and status["phase"] in ("RAMPING", "RUNNING", "ENDING"))
             state = TeleopState.IMPEDANCE if teleop else TeleopState.OFF
             torque = bundle["command"]
+            measured = bundle["measured"]
             acceleration = bundle["acceleration"] if (not backend.stop_requested and
                 status["phase"] in ("RAMPING", "RUNNING", "ENDING")) else None
             return (None if torque is None else torque["values_nm"], state,
                     None if acceleration is None else acceleration["values_rad_s2"],
                     0 if torque is None else torque["t_tau_us"],
-                    0 if acceleration is None else acceleration["t_ddq_us"], event)
+                    0 if acceleration is None else acceleration["t_ddq_us"], event,
+                    None if measured is None else measured["values_nm"],
+                    0 if measured is None else measured["t_tau_us"])
         state = TeleopState.RTDE_FOLLOW if ordinary_following and self._running.is_set() else TeleopState.OFF
         sample = None if compensated_reader is None else compensated_reader.get_snapshot()["sample"]
         if sample is not None and sample["source"] == "impedance_get_joint_torques":
             sample = None
         return (None if sample is None else sample["values_nm"], state, None,
-                0 if sample is None else sample["t_tau_us"], 0, event)
+                0 if sample is None else sample["t_tau_us"], 0, event,
+                None if sample is None else sample["values_nm"],
+                0 if sample is None else sample["t_tau_us"])
 
     def stop_raw_torque_stream(self) -> None:
         """停止关节力矩订阅；下次读取时重新建立连接。"""

@@ -730,18 +730,21 @@ class MainWindow(TrajectoryIntegration, ImpedanceIntegration, QMainWindow):
         gripper_values = [float('nan')] * 3 if fb is None else [fb.open, fb.current, fb.position]
         controller = self.rtde_controller if self._udp_samples_enabled else None
         torque, teleop_state, acceleration = None, TeleopState.OFF, None
-        t_tau = t_ddq = 0
+        t_tau = t_ddq = t_tau_measured = 0
+        measured = None
         event = None
         if controller is not None:
             ordinary_following = self.control_source == 'udp'
-            torque, teleop_state, acceleration, t_tau, t_ddq, event = controller.get_udp_feedback(
+            torque, teleop_state, acceleration, t_tau, t_ddq, event, measured, t_tau_measured = controller.get_udp_feedback(
                 self.compensated_torque_client, ordinary_following=ordinary_following)
         self.udp_client.note_applied(event)
         tau_arm = [float('nan')] * 6 if torque is None else torque
         qdd_arm = [float('nan')] * 6 if acceleration is None else acceleration
+        tau_measured_arm = [float('nan')] * 6 if measured is None else measured
         self.udp_client.queue_send_to(
             (UDP_REMOTE_IP, UDP_REMOTE_PORT), q, UDPControlMode.OFF,
-            gripper_values, dq, tau_arm, teleop_state, qdd_arm, sample_times=(t_qdq, t_tau, t_ddq))
+            gripper_values, dq, tau_arm, teleop_state, qdd_arm, tau_measured_arm,
+            sample_times=(t_qdq, t_tau, t_ddq, t_tau_measured))
 
     def update_robot_view(self):
         command = self.get_udp_snapshot()

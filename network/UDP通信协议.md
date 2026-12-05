@@ -1,6 +1,6 @@
-# DMArm ↔ UR 从端 UDP v2 通信协议
+# DMArm ↔ UR 从端 UDP v3 通信协议
 
-本文按当前工程实现整理，供主从两端独立对接。所有字节偏移从完整 UDP 数据报的第 0 字节开始；六轴数组顺序为 J1～J6。
+本文按当前工程实现整理，供主从两端独立对接。2026-12-05 新增独立六轴补偿实测力矩及其更新时间，双向版本均升级为 3；主端必须同步更新，旧 v2 命令会被拒绝，旧 336 B 反馈解码不再适用。所有字节偏移从完整 UDP 数据报的第 0 字节开始；六轴数组顺序为 J1～J6。
 
 ## 1. 端点与发送周期
 
@@ -18,20 +18,20 @@
 每个 UDP 数据报恰好包含一帧。所有多字节数均为大端，紧密排列，无对齐填充。`d` 为 IEEE 754 float64，`B` 为 uint8，`Q` 为 uint64。
 
 ```text
-帧头 4 B | 原业务载荷 | v2 扩展 | CRC32 4 B | 帧尾 4 B
+帧头 4 B | 原业务载荷 | v3 扩展 | CRC32 4 B | 帧尾 4 B
 ```
 
 - 帧头：`55 AA 55 AA`。
 - 帧尾：`0D 0A 0D 0A`。
 - CRC32：`zlib.crc32(原业务载荷 + 完整扩展) & 0xFFFFFFFF`，结果按大端 uint32 写入。
 - CRC 不包含帧头、CRC 字段本身和帧尾。
-- `version=2`；`kind=0` 表示正常业务，`kind=1` 表示仅测网络。
+- `version=3`；`kind=0` 表示正常业务，`kind=1` 表示仅测网络。
 - 发送会话 ID 和发送序号必须非零，按整数处理，不经过浮点转换。
 
 | 方向 | 原业务格式 | 原业务长度 | 扩展格式 | 扩展长度 | 总长度 |
 | --- | --- | ---: | --- | ---: | ---: |
 | 主→从 | `>6dB3d6d` | 121 B | `>BB3Q` | 26 B | **159 B** |
-| 从→主 | `>6dB3d6d6dB6d` | 218 B | `>BB13Q` | 106 B | **336 B** |
+| 从→主 | `>6dB3d6d6dB6d6d` | 266 B | `>BB14Q` | 114 B | **392 B** |
 
 ## 3. 主端 → 从端：159 B
 
@@ -42,7 +42,7 @@
 | 52 | 1 | `mode` | B | 主端控制模式 |
 | 53 | 24 | `q_gripper` | 3d | 原有三个夹爪命令字段，保留原业务顺序和语义 |
 | 77 | 48 | `qd_arm` | 6d | 六轴目标关节速度，rad/s |
-| 125 | 1 | `version` | B | 固定为 2 |
+| 125 | 1 | `version` | B | 固定为 3 |
 | 126 | 1 | `kind` | B | 0 正常；1 仅测网络 |
 | 127 | 8 | `master_session` | Q | 主端本轮发送会话 ID |
 | 135 | 8 | `cmd_seq` | Q | 本会话内命令序号，从 1 开始 |
@@ -54,7 +54,7 @@
 
 正常命令的所有业务浮点量必须为有限数，不能含 NaN 或无穷大。仅测网络命令的 121 字节业务载荷必须全部为零。
 
-## 4. 从端 → 主端：336 B
+## 4. 从端 → 主端：392 B
 
 ### 4.1 业务载荷
 
@@ -70,11 +70,14 @@
 | 125 | 48 | `tau_arm` | 6d | 六轴关节力矩，N·m |
 | 173 | 1 | `teleop_state` | B | 0 未跟随；1 普通 UDP 跟随；2 阻抗遥操作 |
 | 174 | 48 | `qdd_arm` | 6d | 六轴实际关节加速度，rad/s² |
+| 222 | 48 | `tau_measured_arm` | 6d | 六轴补偿实测关节力矩，N·m |
 
 业务量来源及缺测约定：
 
 - 位置、速度来自从端实际状态缓存。
 - 阻抗运行时，`tau_arm` 为限幅后的命令力矩 `tau_cmd`；普通控制时为 UR 补偿关节力矩。不能把阻抗命令力矩当成实测电机总力矩。
+- `tau_measured_arm` 始终表示补偿实测关节力矩。阻抗运行时来自脚本 `get_joint_torques()`，与加速度页交替发布，名义约 250 Hz，经既有 RTDE/IPC 缓存回传；普通控制时复用现有补偿力矩缓存，此时可能与 `tau_arm` 相同。没有可用来源、停止或样本过期时发送 NaN，对应 `t_tau_measured_us=0`。
+- `tau_measured_arm` 不使用 `tau_cmd` 填补缺测，也不是 `actual_current_as_torque` 原始电流换算力矩；保留既有测量值，不新增滤波或死区。
 - `qdd_arm` 来自既有阻抗加速度测量通道；非阻抗模式没有该数据源。
 - 正常反馈中，缺测浮点量为 `NaN`，对应采样时间为 0。缺测不是 CRC 或帧格式错误，主端应将通信有效性与测量可用性分别判断。
 - `mode` 固定 OFF，跟随状态应读取独立的 `teleop_state`；该状态不等同于机器人上电、使能或全部控制模式状态。
@@ -84,23 +87,24 @@
 
 | 偏移 | 字节数 | 字段 | 类型 | 含义 |
 | ---: | ---: | --- | --- | --- |
-| 222 | 1 | `version` | B | 固定为 2 |
-| 223 | 1 | `kind` | B | 0 正常；1 仅测网络 |
-| 224 | 8 | `slave_session` | Q | 从端本轮发送会话 ID |
-| 232 | 8 | `fb_seq` | Q | 本会话内反馈序号，从 1 开始 |
-| 240 | 8 | `echo_master_session` | Q | 被回显命令的主端会话 ID |
-| 248 | 8 | `echo_cmd_seq` | Q | 被回显命令序号 |
-| 256 | 8 | `echo_t1_us` | Q | 被回显命令携带的 t1_us |
-| 264 | 8 | `t2_us` | Q | 从端收到被回显命令的时刻 |
-| 272 | 8 | `t3_us` | Q | 从端临近发送本反馈帧的时刻 |
-| 280 | 8 | `applied_master_session` | Q | 最近实际采用目标所属的主端会话 |
-| 288 | 8 | `applied_cmd_seq` | Q | 最近实际采用目标的命令序号 |
-| 296 | 8 | `t_apply_us` | Q | 最近实际采用目标的 PC 接口提交时刻 |
-| 304 | 8 | `t_qdq_us` | Q | 本帧位置、速度缓存更新时间 |
-| 312 | 8 | `t_tau_us` | Q | 本帧力矩缓存更新时间 |
-| 320 | 8 | `t_ddq_us` | Q | 本帧加速度缓存更新时间 |
-| 328 | 4 | CRC32 | uint32 | 覆盖 `packet[4:328]` |
-| 332 | 4 | 帧尾 | bytes | `0D 0A 0D 0A` |
+| 270 | 1 | `version` | B | 固定为 3 |
+| 271 | 1 | `kind` | B | 0 正常；1 仅测网络 |
+| 272 | 8 | `slave_session` | Q | 从端本轮发送会话 ID |
+| 280 | 8 | `fb_seq` | Q | 本会话内反馈序号，从 1 开始 |
+| 288 | 8 | `echo_master_session` | Q | 被回显命令的主端会话 ID |
+| 296 | 8 | `echo_cmd_seq` | Q | 被回显命令序号 |
+| 304 | 8 | `echo_t1_us` | Q | 被回显命令携带的 t1_us |
+| 312 | 8 | `t2_us` | Q | 从端收到被回显命令的时刻 |
+| 320 | 8 | `t3_us` | Q | 从端临近发送本反馈帧的时刻 |
+| 328 | 8 | `applied_master_session` | Q | 最近实际采用目标所属的主端会话 |
+| 336 | 8 | `applied_cmd_seq` | Q | 最近实际采用目标的命令序号 |
+| 344 | 8 | `t_apply_us` | Q | 最近实际采用目标的 PC 接口提交时刻 |
+| 352 | 8 | `t_qdq_us` | Q | 本帧位置、速度缓存更新时间 |
+| 360 | 8 | `t_tau_us` | Q | 本帧力矩缓存更新时间 |
+| 368 | 8 | `t_ddq_us` | Q | 本帧加速度缓存更新时间 |
+| 376 | 8 | `t_tau_measured_us` | Q | 本帧补偿实测力矩缓存更新时间 |
+| 384 | 4 | CRC32 | uint32 | 覆盖 `packet[4:384]` |
+| 388 | 4 | 帧尾 | bytes | `0D 0A 0D 0A` |
 
 扩展的 Python 解包顺序：
 
@@ -108,7 +112,7 @@
 version, kind, slave_session, fb_seq, \
 echo_master_session, echo_cmd_seq, echo_t1_us, t2_us, t3_us, \
 applied_master_session, applied_cmd_seq, t_apply_us, \
-t_qdq_us, t_tau_us, t_ddq_us = struct.unpack('>BB13Q', packet[222:328])
+t_qdq_us, t_tau_us, t_ddq_us, t_tau_measured_us = struct.unpack('>BB14Q', packet[270:384])
 ```
 
 ## 5. 时间戳与回显规则
@@ -123,8 +127,9 @@ t_qdq_us, t_tau_us, t_ddq_us = struct.unpack('>BB13Q', packet[222:328])
 | `t_qdq_us` | 实际状态解析后更新 q/dq 缓存 |
 | `t_tau_us` | 补偿力矩接口返回或对应新力矩缓存更新 |
 | `t_ddq_us` | 首次解码新加速度测量页并更新缓存 |
+| `t_tau_measured_us` | 阻抗首次解码新补偿实测力矩页的 PC 时刻；普通控制取现有补偿力矩缓存原更新时间 |
 
-这些从端时刻是 PC 软件边界，不是网卡硬件时间，也不是机器人内部同步采样或运动完成时间。各状态源异步，不能假定位置、速度、力矩和加速度同步采样。
+这些从端时刻是 PC 软件边界，不是网卡硬件时间，也不是机器人内部同步采样或运动完成时间。各状态源异步，不能假定位置、速度、命令力矩、补偿实测力矩和加速度同步采样。
 
 四个回显字段 `echo_master_session/echo_cmd_seq/echo_t1_us/t2_us` 必须来自同一条最新有效新命令。尚无对应命令或断流后清除回显时四项全零；同一命令可以被多条不同 `fb_seq` 的反馈回显。
 
@@ -136,7 +141,7 @@ t_qdq_us, t_tau_us, t_ddq_us = struct.unpack('>BB13Q', packet[222:328])
 
 两端显式选择相同 `kind`。长度、头尾、CRC、版本、业务契约和端点校验通过，且 `kind` 匹配本地模式，才进入相应路径。
 
-仅测网络时：业务载荷所有原始字节置零；反馈三个采用字段和三个采样时间字段置零。会话、序号、四元回显及 t3 正常工作。诊断帧不更新运动目标、力反馈或运动看门狗。
+仅测网络时：业务载荷所有原始字节置零；反馈三个采用字段和四个采样时间字段置零。会话、序号、四元回显及 t3 正常工作。诊断帧不更新运动目标、力反馈或运动看门狗。
 
 每次重新启动发布或切换模式使用新的非零 uint64 会话 ID，每个方向在自己的发送会话内从序号 1 开始递增。序号在发送尝试时分配，发送失败不复用、不重发旧反馈。
 
@@ -168,14 +173,14 @@ t_qdq_us, t_tau_us, t_ddq_us = struct.unpack('>BB13Q', packet[222:328])
 
 ```text
 主端扩展：
-(2, 1, 1, 1, 1000000)
+(3, 1, 1, 1, 1000000)
 帧长：159 B
-CRC32：0939AAE6
+CRC32：EE240C71
 
 从端扩展：
-(2, 1, 2, 1, 1, 1, 1000000, 2000000, 2000500, 0, 0, 0, 0, 0, 0)
-帧长：336 B
-CRC32：EE67C7B7
+(3, 1, 2, 1, 1, 1, 1000000, 2000000, 2000500, 0, 0, 0, 0, 0, 0, 0)
+帧长：392 B
+CRC32：2C95F722
 ```
 
 主端在 `t4_us=1001500` 收到时：命令到回显 1500 µs，从端驻留 500 µs，扣除驻留后 1000 µs。
@@ -183,7 +188,20 @@ CRC32：EE67C7B7
 ## 9. 工程入口与记录范围
 
 - 正常运行：[main.py](../main.py)。不创建 UDP 逐包、采用或采样日志；协议中的会话、序号和时间戳仍正常回传。
-- 无驱动测试：[udp_diagnostic.py](../tools/diagnostics/udp_diagnostic.py)。可在 PyCharm 直接运行，默认 network 模式、120 秒；两端均选择 kind=1，运行前退出占用相同 UDP 端口的正常程序。
+- 无驱动测试：[udp_diagnostic.py](../tools/diagnostics/udp_diagnostic.py)。可在 PyCharm 按模块 `tools.diagnostics.udp_diagnostic` 运行，默认 network 模式、120 秒；两端均选择 kind=1，运行前退出占用相同 UDP 端口的正常程序。
 - 只有测试脚本显式开启 UDP 后台日志，保存到项目 `logs/udp/`。既有阻抗、导纳等控制日志由各自入口管理。
 - 编解码及独立收发：[URUdpClient.py](../UR_Utils/URUdpClient.py)。
 - 反馈数据来源：[main.py](../main.py) 的 `_queue_udp_feedback`、[URRTDEController.py](../UR_Utils/URRTDEController.py) 的 `get_udp_feedback`。
+
+## 10. v2 → v3 主端升级清单
+
+1. 主→从仍为 159 B，业务和扩展偏移不变；将命令 `version` 改为 3，重算 CRC。
+2. 从→主长度改为 392 B；前 218 B 业务字段及其偏移不变，在完整数据报偏移 222 追加六轴 `tau_measured_arm`（48 B）。
+3. 反馈扩展从偏移 270 开始，格式改为 `>BB14Q`；原扩展字段顺序不变，末尾追加 `t_tau_measured_us`。
+4. 反馈 CRC 位于 384～387，覆盖 `packet[4:384]`；帧尾位于 388～391。校验反馈 version=3。
+5. 正常反馈新增力矩可能为 NaN、时间为 0；仅测网络时全部 266 字节业务载荷为零、四个采样时间为零。
+6. 两端重启本轮 UDP 发布，使用新会话。先运行无驱动 kind=1 静止对测，再按原操作流程核对正常反馈。
+
+从端复用的读取链路：`UR_Utils/scripts/impedance_control.script::publish` 调用 `get_joint_torques()` → `impedance_telemetry.decode_compensated_torque` → `URImpedanceController` 的 `torques["measured"]` 及 `t_tau_us` → `ImpedanceProcess.get_feedback_bundle` 的新鲜度检查 → `URRTDEController.get_udp_feedback` → `main.py::_queue_udp_feedback`。发送取同一缓存样本的值和时间，不以发送时刻重打测量时间。
+
+2026-12-05 完成 85 个 Python 文件的 AST 静态检查、修改模块编译及离线人工解码。正常反馈中分别填入不同的命令/实测力矩后，核对了字段偏移、独立时间、uint64 会话、CRC 和帧尾；缺测帧为 NaN/零时刻，诊断帧业务字节全零，两组 v3 示例 CRC 如上。本次未启动网络或机器人联调；主端升级后的实际收包仍待双方联调确认。
