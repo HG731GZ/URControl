@@ -310,7 +310,7 @@ class URImpedanceController:
         last_phase = None
         backlog_since = None
         reference_seq = heartbeat = 0
-        submitted_udp = {}
+        submitted_sources = {}
         last_adopted = 0
         last_torque_seq = 0
         last_acceleration_seq = 0
@@ -387,16 +387,16 @@ class URImpedanceController:
                 if new_sample:
                     last_cycle = sample["cycle_seq"]
                     adopted_seq = sample["adopted_reference_seq"]
-                    udp_source_sample = submitted_udp.get(adopted_seq)
+                    source_sample = submitted_sources.get(adopted_seq)
                     # 已跳过的提交不会再出现在更新的冻结页；保留当前采纳及尚待采纳的提交。
-                    for sequence in list(submitted_udp):
+                    for sequence in list(submitted_sources):
                         if sequence < adopted_seq:
-                            del submitted_udp[sequence]
+                            del submitted_sources[sequence]
                     commanding = sample["phase"] in ("RAMPING", "RUNNING", "ENDING") and not sample["final"]
                     torques["command"] = (
                         {"values_nm": sample["tau_cmd"], "q_ref": sample["q_ref"], "qd_ref": sample["qd_ref"],
                          "received_monotonic_s": sample_us / 1e6, "t_tau_us": sample_us,
-                         "udp_source": udp_source_sample}
+                         "udp_source": source_sample}
                         if commanding and state.runtime_state == 2 else None
                     )
                     torques_updated = True
@@ -575,10 +575,13 @@ class URImpedanceController:
                     packet.input_double_register_30 = age
                     self.status["source_age_s"] = age
                 self._send(packet)
-                if udp_source and new_target:
-                    submitted_udp[reference_seq] = dict(
-                        master_session=frame.udp_identity[0], cmd_seq=frame.udp_identity[1],
+                if self.teleop_control and new_target:
+                    # 文件轨迹沿用实际播放目标及源速度，主端身份为零；按采纳序号与控制页对齐。
+                    identity = frame.udp_identity if udp_source else (0, 0)
+                    submitted_sources[reference_seq] = dict(
+                        master_session=identity[0], cmd_seq=identity[1],
                         q_source=frame.q_rad, qd_source=frame.qd_rad_s)
+                if udp_source and new_target:
                     event = applied_event(frame.udp_identity, frame.q_rad, "impedance.send_prepared 返回成功")
                     torques["applied"] = event
                     self.status["udp_applied"] = event

@@ -177,6 +177,8 @@ class MainWindow(TrajectoryIntegration, ImpedanceIntegration, QMainWindow):
         self.horizontalSlider_SpeedSlider.valueChanged.connect(self.on_speed_changed)
         self.checkBox_URSim.stateChanged.connect(self.on_simulator_changed)
         self.checkBox_FTSwitch.stateChanged.connect(self.update_torque_subscription)
+        self.pushButton_ClampClose.clicked.connect(lambda: self.on_move_gripper(0.0))
+        self.pushButton_ClampOpen.clicked.connect(lambda: self.on_move_gripper(1.0))
         self.bind_jog_buttons()
         self.bind_joint_validation()
 
@@ -375,6 +377,22 @@ class MainWindow(TrajectoryIntegration, ImpedanceIntegration, QMainWindow):
     def get_gripper_feedback(self):
         return None if self.gripper is None else self.gripper.get_feedback()
 
+    def can_move_gripper(self):
+        """手动开合只在夹钳在线、控制空闲且无待确认停止时开放。"""
+        return (self.connected_ip is not None and not self._connecting_robot
+                and self.get_gripper_feedback() is not None
+                and self.control_source == 'idle' and not self._control_stop_failed
+                and not self.impedance_busy() and not self.servo_trajectory_busy())
+
+    def on_move_gripper(self, opening):
+        """提交无量纲开度，由现有夹钳线程下发运动参数。"""
+        if not self.can_move_gripper():
+            self.append_message('夹钳手动开合不可用：请确认夹钳有反馈且控制已停止')
+            return
+        self.gripper.move(opening, speed=GRIPPER_SPEED_DEFAULT, force=GRIPPER_FORCE_DEFAULT)
+        action = '闭合' if opening == 0.0 else '张开'
+        self.append_message(f'已提交夹钳{action}指令')
+
     def get_robot_snapshot(self):
         return self.get_robot_snapshot_and_error()[0]
 
@@ -459,6 +477,9 @@ class MainWindow(TrajectoryIntegration, ImpedanceIntegration, QMainWindow):
         ready = connected and self.robot_ready
         rtde_ready = ready and self.rtde_controller is not None
         idle = self.control_source == 'idle' and not self.impedance_busy()
+        gripper_ready = self.can_move_gripper()
+        self.pushButton_ClampClose.setEnabled(gripper_ready)
+        self.pushButton_ClampOpen.setEnabled(gripper_ready)
         for name in ('Shutdown', 'URPowerOn', 'URBrakeRelease', 'Stop', 'StopRTDE'):
             getattr(self, f'pushButton_{name}').setEnabled(connected)
         for name in ('HOME', 'URScriptMoveJ'):

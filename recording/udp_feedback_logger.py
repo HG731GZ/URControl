@@ -26,6 +26,7 @@ class UDPFeedbackLogger(RecordWriter):
             "success": "1 表示本机 sendto 成功，不能证明主端收到；0 表示发送失败，error 保存原因",
             "timestamps": "协议时间及 send_done_us 为本机单调微秒整数；record_host_monotonic_s 为日志入队秒数",
             "values": "从实际报文字节解码；六轴展开为 _1～_6，夹爪为 _1～_3；保留 NaN 和原采样时间",
+            "source_targets": "q_source/qd_source 按控制页采纳序号关联源目标；遥操作取主端原始值，文件轨迹取实际播放目标位置和按播放倍率换算的源速度，主端身份为零",
             "units": "位置 rad、速度 rad/s、加速度 rad/s²、力矩 N·m；夹爪依次为开度、原始电流、原始位置",
             "integrity": "udp_feedback_summary.json 保存条数、发送失败数、队列丢弃和写盘错误；缺口事件单独写 udp_feedback_events.csv",
         }

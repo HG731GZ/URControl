@@ -1683,68 +1683,42 @@ QPushButton:disabled { background: #d8dfe8; color: #8a95a5; border: 1px dashed #
           <bool>true</bool>
          </property>
         </widget>
-        <widget class="QLineEdit" name="lineEdit_Clamp3">
+        <widget class="QPushButton" name="pushButton_ClampClose">
          <property name="geometry">
           <rect>
            <x>10</x>
-           <y>90</y>
+           <y>105</y>
            <width>80</width>
-           <height>25</height>
+           <height>35</height>
           </rect>
-         </property>
-         <property name="readOnly">
-          <bool>true</bool>
          </property>
          <property name="enabled">
           <bool>false</bool>
+         </property>
+         <property name="toolTip">
+          <string>夹钳有反馈且控制空闲时可用，使用默认速度和力度闭合</string>
+         </property>
+         <property name="text">
+          <string>闭合</string>
          </property>
         </widget>
-        <widget class="QLineEdit" name="lineEdit_Clamp4">
+        <widget class="QPushButton" name="pushButton_ClampOpen">
          <property name="geometry">
           <rect>
            <x>10</x>
-           <y>120</y>
+           <y>155</y>
            <width>80</width>
-           <height>25</height>
+           <height>35</height>
           </rect>
-         </property>
-         <property name="readOnly">
-          <bool>true</bool>
          </property>
          <property name="enabled">
           <bool>false</bool>
          </property>
-        </widget>
-        <widget class="QLineEdit" name="lineEdit_Clamp5">
-         <property name="geometry">
-          <rect>
-           <x>10</x>
-           <y>150</y>
-           <width>80</width>
-           <height>25</height>
-          </rect>
+         <property name="toolTip">
+          <string>夹钳有反馈且控制空闲时可用，使用默认速度和力度张开</string>
          </property>
-         <property name="readOnly">
-          <bool>true</bool>
-         </property>
-         <property name="enabled">
-          <bool>false</bool>
-         </property>
-        </widget>
-        <widget class="QLineEdit" name="lineEdit_Clamp6">
-         <property name="geometry">
-          <rect>
-           <x>10</x>
-           <y>180</y>
-           <width>80</width>
-           <height>25</height>
-          </rect>
-         </property>
-         <property name="readOnly">
-          <bool>true</bool>
-         </property>
-         <property name="enabled">
-          <bool>false</bool>
+         <property name="text">
+          <string>张开</string>
          </property>
         </widget>
        </widget>

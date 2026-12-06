@@ -51,7 +51,7 @@
 
 ## 4. 从→主：反馈 v5
 
-字段按通信与测时、采用来源身份、采样时间、实际运动状态、控制参考、主端源目标、三类力矩、夹爪排列。原来固定为 OFF 的反馈 `mode` 删除，使用 `reference_source` 和 `teleop_state` 表达来源与跟随状态。
+字段按通信与测时、采用来源身份、采样时间、实际运动状态、控制参考、源目标、三类力矩、夹爪排列。原来固定为 OFF 的反馈 `mode` 删除，使用 `reference_source` 和 `teleop_state` 表达来源与跟随状态。
 
 ### 4.1 元数据：132 B
 
@@ -90,8 +90,8 @@
 | 232 | 48 | `qdd_actual` | 六轴实际加速度，rad/s² | `t_ddq_us` |
 | 280 | 48 | `q_ref` | 当前有效参考位置，rad | `t_control_us` |
 | 328 | 48 | `qd_ref` | 当前有效参考速度，rad/s | `t_control_us` |
-| 376 | 48 | `q_source` | 已采用主端原始目标位置，rad | `source_*` 与 `t_control_us` |
-| 424 | 48 | `qd_source` | 同一主端命令的原始目标速度，rad/s | `source_*` 与 `t_control_us` |
+| 376 | 48 | `q_source` | 已采用源目标位置（主端或文件轨迹），rad | `source_*` 与 `t_control_us` |
+| 424 | 48 | `qd_source` | 同一源目标速度（主端原值或文件播放速度），rad/s | `source_*` 与 `t_control_us` |
 | 472 | 48 | `tau_cmd` | 六轴阻抗命令力矩，N·m | `t_control_us` |
 | 520 | 48 | `tau_measured` | 六轴补偿实测力矩，N·m | `t_tau_measured_us` |
 | 568 | 48 | `tau_raw` | 六轴 `actual_current_as_torque`，N·m | `t_state_us` |
@@ -112,13 +112,14 @@
 - **原始力矩 `tau_raw`**：RTDE 的 `actual_current_as_torque`，为实际电流换算的关节力矩，保留重力、摩擦等分量。与补偿实测力矩、命令力矩分别发送，不做滤波、死区或替换。
 - **加速度 `qdd_actual`**：既有阻抗脚本 `get_actual_joint_accelerations()` 测量页；非阻抗、停止或样本过期时为 NaN。
 
-新增 `q_source/qd_source` 保留主端原始业务值，速度不经过限速或参考模型处理，也不参与任何新增控制计算。两组六轴值与 `source_master_session/source_cmd_seq` 成对冻结；它们不是最新接收命令，也不从最近回显推测。持续保持或追赶同一目标时沿用同一来源和值。
+`q_source/qd_source` 保存控制快照对应的源目标：遥操作取主端原始业务值，阻抗文件轨迹取实际播放的文件目标位置和源速度。源速度尚未经过控制输入限幅或参考模型处理；文件速度沿用播放模式及时间倍率换算，渐入保持阶段沿用播放源的零速度。两组六轴值与来源身份成对冻结，不从最近回显推测。持续保持或追赶同一目标时沿用同一来源和值。
 
-- 阻抗 `reference_source=2`：成功提交 RTDE 输入时按本地 reference_seq 保存主端原始目标；收到控制页后，以该页 `adopted_reference_seq` 查回目标，再与同页 q_ref/qd_ref/tau_cmd 一起交付。因此主端已发送或 PC 已提交但机器人尚未采用的新目标，不会提前覆盖该页的源目标。采用身份来自机器人冻结页，`t_control_us` 仍是 PC 首次观察此页的时刻。
+- 阻抗 `reference_source=2`：成功提交 RTDE 输入时按本地 reference_seq 保存主端原始目标或文件播放目标；收到控制页后，以该页 `adopted_reference_seq` 查回目标，再与同页 q_ref/qd_ref/tau_cmd 一起交付。因此主端已发送或 PC 已提交但机器人尚未采用的新目标，不会提前覆盖该页的源目标。采用身份来自机器人冻结页，`t_control_us` 仍是 PC 首次观察此页的时刻。
 - 普通 `reference_source=1`：servoJ 成功返回才记录来源；按标准 RTDE 帧的 PC 接收时刻，选取不晚于该时刻的最近成功提交。普通控制接口没有主端命令采纳回报，因此这是 **PC 提交边界关联**，不能证明该 RTDE target_q/target_qd 已在机器人内采用此命令。最近提交晚于该帧时不会向前套用；关联历史覆盖 500 ms 状态有效期并保留之前最后一个保持目标。
-- 无主端来源（文件轨迹、本地控制、尚无采用、无法关联或控制快照缺测）时，两个 source 身份字段为 0，q_source/qd_source 为 NaN；不以零速度冒充缺失的主端速度。
+- 阻抗文件轨迹：`q_source/qd_source` 与该采纳序号的 `reference.csv.q_source/qd_source_raw` 一致；`source_master_session/source_cmd_seq` 均为 0，不将文件序号伪装成主端命令序号。`reference_source=2`、`teleop_state=0`，实际 UDP 反馈与日志使用同一字段值。
+- 其他无源目标的本地控制、尚无采用、无法关联或控制快照缺测时，两个 source 身份字段为 0，q_source/qd_source 为 NaN。
 
-`applied_*` 继续表示最近 PC 提交事件，可能比当前控制页的 `source_*` 更新。主端应使用 `source_*` 识别新增原始目标，而非 echo 或 applied 身份。即使源目标不变，参考模型仍可连续更新 q_ref/qd_ref。
+`applied_*` 继续表示最近 PC 提交事件，可能比当前控制页的 `source_*` 更新。遥操作时主端应使用 `source_*` 识别原始目标，而非 echo 或 applied 身份；文件轨迹的两个 source 身份字段不提供目标编号。即使源目标不变，参考模型仍可连续更新 q_ref/qd_ref。
 
 ## 5. 为什么保留四组时间，而不是全部共用一个时间
 
