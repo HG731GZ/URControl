@@ -52,6 +52,26 @@ servoJ 播放时停用共用运动指令通道的补偿力矩查询，原始力�
 
 2026-12-06 阻抗文件轨迹的 UDP 反馈及 `udp_feedback.csv` 改为记录文件播放目标 `q_source/qd_source`：成功提交时保存位置和原始源速度，收到控制页后按 `adopted_reference_seq` 匹配，与 `reference.csv.q_source/qd_source_raw` 对齐。速度沿用当前播放模式及倍率换算，未替换为参考模型速度或限幅后的输入速度；文件轨迹的主端会话和命令序号均为 0。
 
+2026-12-07 对 `20261207_192249_218475657` 的只读时序分析得到：有效新命令接收 198.95 Hz、反馈发送 157.27 Hz、控制适配器提交 151.66 Hz。适配器提交 P95 0.151 ms、提交后 IPC 读取 P95 0.109 ms、RTDE 发送 P95 0.237 ms，处理本身远小于 5 ms；1166 个适配器大于 10 ms 的间隙中有 1151 个与发送长间隙重叠。有效收包累计计数覆盖 7765 帧，适配器保存 5919 帧，1846 帧在最新值通路中被合并；这不是网络丢包计数。日志定位到主进程共同调度停顿，尚不能辨认具体 GUI 函数或某一次 GIL 等待。
+
+人工性能采样只使用 127.0.0.1、独立模拟主端进程和共享内存消费进程，不启动机器人后端。现有通信及 CSV 在无附加负载时均达到 200 Hz；加入每 20 ms 消耗 15 ms Python CPU 的同进程负载后，默认 5 ms 线程切换下发送约 132.36 Hz、适配器约 92.42 Hz。关闭反馈 CSV 后仍只有约 138.40/87.91 Hz，不能靠停日志解决。将切换间隔改为 0.5 ms、保留原有异步发送队列后，30 秒得到发送 199.998 Hz、适配器 199.987 Hz，发送间隔 P99 6.862 ms、最大 8.476 ms，日志无丢弃或发送失败。单独改为直接发送没有改善，因此未应用该项改动。
+
+随后按用户要求将 UDP 收发、反馈节拍和目标适配器移入独立 `UDPCommunication` 进程，主程序取消全局 0.5 ms 线程切换设置。固定共享内存槽在通信进程启动前创建，各阻抗轮次以 `run_id` 区分；目标槽直接供阻抗进程读取，反馈槽由阻抗进程直接写入。界面只补充普通控制和夹爪缓存，读监视快照；接收命令、适配目标和阻抗反馈发送不依赖界面刷新。共享槽沿用最新完整快照规则，不累积旧目标。
+
+```mermaid
+flowchart LR
+    Master[主端] <-->|UDP| Comm[通信进程：收发、200 Hz 定时器、目标适配器]
+    Comm -->|共享内存：最新目标与唤醒| Backend[阻抗控制进程]
+    Backend -->|共享内存：反馈、采纳身份、状态| Comm
+    UI[界面进程] <-->|启停命令、监视快照、普通控制和夹爪缓存| Comm
+    UI -->|原停止事件与父进程租约| Backend
+    Comm -->|实际发送记录| CSV[udp_feedback.csv 与 source_timing]
+```
+
+遥操作适配器仍在普通控制交接前启动，CSV 在阻抗进程启动前开启、轮次收尾时排空；记录目录、90 列布局、实际发送边界及文件目标关联不变。停止标志与数据槽分离，断流、模式变化或通信异常只请求原阻抗停止流程，不能代替机器人停止确认；原父进程 1 秒租约保留，新增通信进程 1 秒心跳监督。旧阻抗进程退出后才允许复用共享通道；`STOP_UNCONFIRMED` 仍保留执行权。通信进程意外退出时明确报告日志收尾未确认，不把部分 CSV 标为完整。
+
+30 秒带负载回环使用默认 5 ms Python 线程切换：父进程每 20 ms 执行 15 ms Python CPU 负载，每秒再用保留 GIL 的原生调用阻塞 100 ms。实测发送 200.001 Hz、适配器 200.000 Hz；发送间隔 P99 5.291 ms、最大 5.388 ms。主端退出后另外采样约 3 秒模拟轨迹反馈，发送 200.011 Hz；两轮均为 90 列、源目标匹配、无发送失败或日志丢弃。人工离线生命周期预览覆盖启动取消、用户停止、退出关节跟踪、目标断流、通信进程退出及阻抗异常保留执行权；预览使用无设备的模拟执行体，不能替代实机停止确认。结果见 [性能采样](../results/udp_process_20261207/busy_30s/profile.json) 和 [生命周期预览](../results/udp_process_20261207/lifecycle_preview/summary.json)。原线程方案的诊断保留在 [前期采样目录](../results/udp_frequency_20261207)。未连接机器人、编写或运行回归测试，也未计算哈希；完整主程序与实机组合仍待人工联调。
+
 ### 3.1 模块职责
 
 | 文件或模块 | 当前职责 |
@@ -59,6 +79,7 @@ servoJ 播放时停用共用运动指令通道的补偿力矩查询，原始力�
 | [main.py](../main.py) | classic 主界面业务、连接、普通运动、设备及采集协调 |
 | [classic_window.ui](../ui/classic_window.ui)、[ui_classic_window.py](../ui/ui_classic_window.py) | 经典主界面 Designer 源文件与生成文件 |
 | [URRTDEController.py](../UR_Utils/URRTDEController.py) | 普通运动与阻抗互斥交接、普通控制连接及外部停止确认 |
+| [udp_process.py](../UR_Utils/udp_process.py) | 独立 UDP 收发、200 Hz 组帧、目标适配器及与阻抗后端直连的共享内存 |
 | [robot_telemetry.py](../recording/robot_telemetry.py) | 主面板独立标准 RTDE 采样与记录，不写输入寄存器或上传脚本 |
 | [csv_records.py](../recording/csv_records.py) | 按类型分表的 CSV 列定义、异步写线程使用的编码器及分析读取入口 |
 | [DataCollector.py](../recording/DataCollector.py)、[RealSenseCamera.py](../devices/RealSenseCamera.py)、[GripperController.py](../devices/GripperController.py) | 主程序数值/视频采集、相机后台帧、可选夹爪通信 |

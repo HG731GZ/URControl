@@ -20,6 +20,7 @@ from UR_Utils.URRealtimeMonitor import URRealtimeMonitor
 from UR_Utils.URRTDEController import URRTDEController
 from UR_Utils.udp_events import new_session, monotonic_us
 from UR_Utils.URUdpClient import URUDPClient
+from UR_Utils.udp_process import URUDPProcess
 from UR_Utils.ur5e_visualizer import UR5eDualVisualizer
 from ui.window_display import configure_high_dpi
 
@@ -87,7 +88,10 @@ class ManualWindow(ImpedanceIntegration, QtWidgets.QMainWindow):
                 planned.append(target)
         self.master_session = new_session()
         self.master_seq = 0
-        self.udp_client = URUDPClient(bind_host='127.0.0.1', bind_port=args.port)
+        self.master_socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.master_socket.bind(('127.0.0.1', 0))
+        self.udp_client = URUDPProcess(bind_host='127.0.0.1', bind_port=args.port,
+                                      peer=self.master_socket.getsockname())
         self.udp_client.start()
         self.collector = ManualRecord(args.output, dict(scenario=args.scenario,
             workspace_center=center, preflight=before, udp_hz=args.hz, started_at=time.time(), axis=args.axis,
@@ -144,7 +148,7 @@ class ManualWindow(ImpedanceIntegration, QtWidgets.QMainWindow):
     def _send(self):
         """仅通过本机 UDP 发送目标；不调用运动后端的目标提交接口。"""
         try:
-            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            with self.master_socket as sock:
                 next_send = time.monotonic()
                 mode_event_sent = False
                 while not self.sender_stop.is_set():
@@ -294,8 +298,8 @@ class ManualWindow(ImpedanceIntegration, QtWidgets.QMainWindow):
         self.sender_stop.set()
         if self.sender is not None:
             self.sender.join(1)
-        self.udp_client.stop()
         self.rtde_controller.close()
+        self.udp_client.stop()
         from UR_Utils.control_stop import confirm_stopped
         stopped = confirm_stopped(self.args.robot_ip, deadline=time.monotonic()+4)
         self.collector.update_metadata({"final_stop_confirmation": stopped})

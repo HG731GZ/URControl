@@ -352,7 +352,7 @@ class URRTDEController:
 
     def start_impedance(self, reference_source='trajectory', *, config=None, trajectory=None,
                         play_hz=None, initial_reference=None, stop_event=None, log_directory=None,
-                        parameter_revision=None, source_started=None, udp_client=None):
+                        parameter_revision=None, udp_client=None, control_event_seq=None):
         with self._lifecycle_lock:
             if self._is_shutdown:
                 raise RuntimeError('控制器已经关闭')
@@ -361,14 +361,13 @@ class URRTDEController:
                 self._impedance.close()
             backend = ImpedanceProcess(self.robot_ip,reference_source,config=config,trajectory=trajectory,
                 play_hz=play_hz,initial_reference=initial_reference,stop_event=stop_event,log_directory=log_directory,
-                parameter_revision=parameter_revision, udp_client=udp_client)
+                parameter_revision=parameter_revision, udp_client=udp_client, control_event_seq=control_event_seq)
             self._impedance = backend
             self._last_custom_backend = "impedance"
             try:
                 if stop_event is not None and stop_event.is_set():
                     backend.cancel_before_start(); return False
-                if source_started is not None:
-                    source_started(backend)
+                backend.prepare_communication()
                 self._stop_ordinary(stop_script=True)
                 with self._rtde_c_lock:
                     if self._ordinary_connected:

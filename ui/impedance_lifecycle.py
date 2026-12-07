@@ -10,7 +10,6 @@ from ui.impedance_parameters import ImpedanceParameters
 from ui.impedance_window import ImpedanceWindow
 from ui.impedance_tuning_window import ImpedanceTuningWindow
 from ui.teleop_impedance_window import TeleopImpedanceWindow, master_target
-from UR_Utils.impedance_sources import UDPImpedanceSource
 from UR_Utils.URImpedanceController import idle_impedance_status
 from UR_Utils.control_stop import confirm_stopped
 
@@ -49,7 +48,6 @@ class ImpedanceIntegration:
         self.teleop_impedance_window = None
         self.impedance_tuning_window = None
         self._impedance_worker = None
-        self._impedance_adapter = None
         self._impedance_after_stop = None
         self._impedance_event = None
         self._impedance_owned = False
@@ -231,8 +229,7 @@ class ImpedanceIntegration:
                           udp_client=self.udp_client)
             if origin == 'teleop':
                 kwargs['initial_reference'] = master_target(snapshot, config)
-                event_seq = snapshot['control_event_seq']
-                kwargs['source_started'] = lambda backend: self._start_udp_adapter(backend, event_seq)
+                kwargs['control_event_seq'] = snapshot['control_event_seq']
         except ValueError as exc:
             self._start_failed(origin, str(exc))
             return False
@@ -250,11 +247,6 @@ class ImpedanceIntegration:
         self._launch_impedance_worker('start', kwargs)
         self.refresh_impedance()
         return True
-
-    def _start_udp_adapter(self, backend, control_event_seq):
-        """在后台交接中续供来源，覆盖 PREPARING/ARMED 阶段。"""
-        self._impedance_adapter = UDPImpedanceSource(self.udp_client, backend, control_event_seq)
-        self._impedance_adapter.start()
 
     def _start_failed(self, origin, message):
         if origin == 'teleop':
@@ -319,9 +311,6 @@ class ImpedanceIntegration:
             self._impedance_event.set()
         if self.rtde_controller:
             self.rtde_controller.request_impedance_stop()
-        if self._impedance_adapter:
-            self._impedance_adapter.close()
-            self._impedance_adapter = None
         if self.gripper is not None:
             self.gripper.pause()
         if (self._impedance_worker is None and self.rtde_controller
@@ -345,7 +334,7 @@ class ImpedanceIntegration:
         status = (self.rtde_controller.get_impedance_status() if self.rtde_controller else idle_impedance_status())
         state = self.get_robot_snapshot()
         snapshot = self.udp_client.get_monitor_snapshot()
-        error = status.get('stop_error') or status.get('last_error')
+        error = status.get('stop_error') or status.get('last_error') or status.get('communication_error')
         feedback_log = status.get('udp_feedback_log')
         if not error and feedback_log is not None:
             if feedback_log['log_error']:
@@ -369,9 +358,6 @@ class ImpedanceIntegration:
             if self._impedance_runs and self._impedance_runs[-1].get('run_id') == status.get('run_id'):
                 self._impedance_runs[-1]['final_status'] = status
                 self.collector.update_metadata({'impedance_runs': self._impedance_runs})
-            if self._impedance_adapter:
-                self._impedance_adapter.close()
-                self._impedance_adapter = None
             message = f"结束：{status.get('last_error') or status['phase']}；日志 {status.get('log_directory')}"
             if self._impedance_origin == 'teleop':
                 self._teleop_message(message)

@@ -115,7 +115,7 @@ class URImpedanceController:
                     "file": "udp_feedback.csv",
                     "metadata": "udp_feedback_metadata.json",
                     "summary": "udp_feedback_summary.json",
-                    "writer": "父进程 UDP 发送线程提交，独立日志线程解包落盘",
+                    "writer": "UDP 通信进程发送线程提交，进程内独立日志线程解包落盘",
                 },
                 robot_ip=ip,
                 play_hz=play_hz,

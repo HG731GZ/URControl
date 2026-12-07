@@ -1,8 +1,10 @@
 """逐次保存实际 UDP 发送字段；解包、字段展开和磁盘写入均由日志线程完成。"""
 
 import json
+import os
 from pathlib import Path
 import struct
+import sys
 
 from network.udp_settings import FEEDBACK_HZ
 from recording.csv_records import (
@@ -21,6 +23,8 @@ class UDPFeedbackLogger(RecordWriter):
         metadata = {
             "run_id": run_id, "file": "udp_feedback.csv", "nominal_hz": FEEDBACK_HZ,
             "feedback_version": 5, "packet_bytes": 648,
+            "python_thread_switch_interval_s": sys.getswitchinterval(),
+            "writer_process_id": os.getpid(),
             "boundary": "实际 sendto 调用，每次尝试一行；不依赖主端在线或确认接收",
             "scope": "阻抗进程启动前开始，运行及停止确认期间持续记录，父进程收尾时结束",
             "success": "1 表示本机 sendto 成功，不能证明主端收到；0 表示发送失败，error 保存原因",

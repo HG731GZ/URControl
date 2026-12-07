@@ -13,6 +13,8 @@
 
 配置见 [udp_settings.py](udp_settings.py)，支持 `UR_UDP_LOCAL_IP`、`UR_UDP_LOCAL_PORT`、`UR_UDP_REMOTE_IP`、`UR_UDP_REMOTE_PORT` 环境变量覆盖。发送和接收共用已绑定 socket。两端独立接收并按本地周期发送，无需先收到对端首帧。
 
+UR 主程序由独立 `UDPCommunication` 进程运行收发、200 Hz 反馈定时器和遥操作目标适配器。目标和阻抗后端反馈直接经共享内存交换，界面只参与启停与显示；进程拆分不改变线上协议、命令准入、来源身份或字段采样时间。
+
 ## 2. 通用编码与校验
 
 每个 UDP 数据报恰好包含一帧，所有多字节数大端、无填充。Python struct 中 `B=uint8`、`Q=uint64`、`d=IEEE 754 float64`。

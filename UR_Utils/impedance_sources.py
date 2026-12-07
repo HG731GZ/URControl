@@ -68,10 +68,16 @@ class UDPImpedanceSource:
         self.trace = RecordWriter(self.backend.directory / "source_timing")
         self.thread.start()
 
-    def close(self):
+    def request_stop(self):
+        """只通知退出；日志排空由生命周期线程等待，不占用通信节拍。"""
         self.stop_event.set()
         self.client.wake_control_waiters()
-        self.thread.join(1)
+
+    def close(self):
+        self.request_stop()
+        self.thread.join(6)
+        if self.thread.is_alive():
+            raise RuntimeError("UDP 目标适配器尚未完成日志收尾")
 
     def _run(self):
         try:

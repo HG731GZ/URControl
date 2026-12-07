@@ -9,16 +9,28 @@ import threading
 import time
 import secrets
 from UR_Utils.control_process_ipc import LatestSnapshot
-from UR_Utils.impedance_reference import JointTargetFrame
+from UR_Utils.impedance_reference import JointTargetFrame, ReferencePublisher
 from UR_Utils.impedance_config import validate
 from UR_Utils.URImpedanceController import URImpedanceController, idle_impedance_status
 
 
-def _main(args, status_slot, torque_slot, reference_slot, input_wakeup, stop_reason_slot, stop_event, lease):
+def _main(args, status_slot, torque_slot, reference_slot, input_wakeup, stop_reason_slot, stop_event, lease,
+          communication):
     parent = mp.parent_process()
     sequence = 0
     stop_sequence = 0
     last_publish = 0
+    communication_stop_sequence = 0
+
+    def publish_status(status):
+        if communication is not None:
+            communication.status.publish(dict(run_id=args["run_id"], status=status))
+        return status_slot.publish(status)
+
+    def publish_torque(bundle):
+        torque_slot.publish(bundle)
+        if communication is not None:
+            communication.feedback.publish(dict(run_id=args["run_id"], bundle=bundle))
 
     def wait_for_input(timeout):
         # 下一次读取总在清除通知之后，期间到达的新帧仍在单格槽中。
@@ -26,17 +38,27 @@ def _main(args, status_slot, torque_slot, reference_slot, input_wakeup, stop_rea
         input_wakeup.clear()
 
     def service(backend):
-        nonlocal sequence, stop_sequence, last_publish
+        nonlocal sequence, stop_sequence, last_publish, communication_stop_sequence
         now = time.monotonic()
         if not parent.is_alive() or now - lease.value > 1:
             backend.request_stop("父进程租约失效")
+        if communication is not None:
+            if not stop_event.is_set() and now - communication.heartbeat.value > 1:
+                backend.request_stop("UDP 通信进程租约失效")
+            if communication.stopping_run.value == args["run_id"]:
+                communication_stop_sequence, reason = communication.stop_reason.read(communication_stop_sequence)
+                error = reason["reason"] if reason is not None and reason["run_id"] == args["run_id"] else None
+                if not stop_event.is_set() or error:
+                    backend.request_stop(error)
+            if stop_event.is_set():
+                communication.request_stop(args["run_id"])
         if stop_event.is_set():
             stop_sequence, data = stop_reason_slot.read(stop_sequence)
             if data is not None:
                 backend.request_stop(data["stop_reason"])
         else:
             sequence, data = reference_slot.read(sequence)
-            if data is not None:
+            if data is not None and data["run_id"] == args["run_id"]:
                 read_at = time.monotonic()
                 backend.frame = JointTargetFrame(**data)
                 backend.logger.record("ipc_read", dict(
@@ -47,20 +69,22 @@ def _main(args, status_slot, torque_slot, reference_slot, input_wakeup, stop_rea
             or not backend.status["active"]
             or backend.status["phase"] == "STOP_UNCONFIRMED"
         ):
-            status_slot.publish(backend.status)
+            publish_status(backend.status)
             last_publish = now
 
     try:
         backend = URImpedanceController(**args, stop_event=stop_event, service=service,
-                                        publish_torque=torque_slot.publish, wait_for_input=wait_for_input)
+                                        publish_torque=publish_torque, wait_for_input=wait_for_input)
         backend.run()
         # 显示读取短暂占用槽位时，仍需发布最终状态。
         deadline = time.monotonic() + 0.5
-        while not status_slot.publish(backend.status) and time.monotonic() < deadline:
+        while not publish_status(backend.status) and time.monotonic() < deadline:
             time.sleep(0.001)
     except Exception as exc:
         # 进程级故障必须独立确认停止后才能释放控制权。
-        status_slot.publish(
+        if communication is not None:
+            communication.request_stop(args["run_id"], "阻抗进程异常：" + str(exc))
+        publish_status(
             dict(
                 active=True,
                 phase="STOP_UNCONFIRMED",
@@ -86,10 +110,17 @@ class ImpedanceProcess:
         initial_reference=None,
         parameter_revision=None,
         udp_client=None,
+        control_event_seq=None,
     ):
         self.robot_ip, self.reference_source = robot_ip, reference_source
         self._udp_client = udp_client
         self._udp_feedback_log = None
+        self._communication = None if udp_client is None else udp_client.channels
+        self._communication_attached = False
+        self._communication_error = None
+        self._control_event_seq = control_event_seq
+        if udp_client is not None and reference_source == "teleop" and control_event_seq is None:
+            raise ValueError("遥操作通信必须提供启动时的 UDP 控制事件序号")
         self.parameters = validate(config, reference_source=reference_source)
         if reference_source not in ("trajectory", "step", "teleop"):
             raise ValueError("未知目标源")
@@ -109,10 +140,10 @@ class ImpedanceProcess:
         self._torque_slot = LatestSnapshot(ctx, 4096)
         self._torque_sequence = 0
         self._latest_torque = None
-        self._reference_slot = LatestSnapshot(ctx, 8192)
-        self._input_wakeup = ctx.Event()
+        self._reference_slot = (LatestSnapshot(ctx, 8192) if self._communication is None
+                                else self._communication.reference)
+        self._input_wakeup = ctx.Event() if self._communication is None else self._communication.input_wakeup
         self._stop_reason_slot = LatestSnapshot(ctx, 8192)
-        self._submit_lock = threading.Lock()
         self._event = ctx.Event()
         self._lease = ctx.RawValue("d", time.monotonic())
         self._external_event = stop_event
@@ -157,6 +188,7 @@ class ImpedanceProcess:
                 self._stop_reason_slot,
                 self._event,
                 self._lease,
+                self._communication,
             ),
             daemon=True,
         )
@@ -164,7 +196,9 @@ class ImpedanceProcess:
         self._bridge_stop = threading.Event()
         self._stop_deadline = None
         self._stop_reason = None
-        self._submitted_seq = 0
+        self._reference_publisher = ReferencePublisher(
+            self.run_id, self.reference_source, self.parameters, self._reference_slot,
+            self._input_wakeup, lambda: self.stop_requested, self.request_stop)
         if initial_reference is not None:
             self.submit_reference(
                 replace(initial_reference, run_id=self.run_id)
@@ -177,7 +211,9 @@ class ImpedanceProcess:
     @property
     def stop_requested(self):
         """界面或控制进程已请求停止，终态确认可能仍在进行。"""
-        return self._event.is_set() or (self._external_event is not None and self._external_event.is_set())
+        return (self._event.is_set()
+                or (self._external_event is not None and self._external_event.is_set())
+                or (self._communication is not None and self._communication.stopping_run.value == self.run_id))
 
     def get_status(self):
         with self._status_lock:
@@ -192,6 +228,8 @@ class ImpedanceProcess:
                 self._status.update(phase="STOP_UNCONFIRMED", running=False)
             if self._stop_reason and not self._status.get("last_error"):
                 self._status["last_error"] = self._stop_reason
+            if self._communication_error:
+                self._status["communication_error"] = self._communication_error
             if self._udp_feedback_log is not None:
                 self._status["udp_feedback_log"] = self._udp_feedback_log.status()
             return deepcopy(self._status)
@@ -216,17 +254,17 @@ class ImpedanceProcess:
         return self.get_feedback_bundle()[kind]
 
     def start(self):
-        if self._event.is_set():
+        if self.stop_requested:
             self.cancel_before_start()
             return
         self._lease.value = time.monotonic()
-        if self._udp_client is not None and self.reference_source in ("teleop", "trajectory"):
-            self._udp_feedback_log = self._udp_client.start_feedback_log(self.directory, self.run_id)
+        self.prepare_communication()
         try:
+            if self._udp_client is not None and self.reference_source in ("teleop", "trajectory"):
+                self._udp_feedback_log = self._udp_client.start_feedback_log(self.directory, self.run_id)
             self._process.start()
         except Exception:
-            if self._udp_feedback_log is not None:
-                self._udp_client.stop_feedback_log()
+            self._finish_communication()
             raise
         self._bridge = threading.Thread(target=self._bridge_loop, daemon=True)
         self._bridge.start()
@@ -239,31 +277,34 @@ class ImpedanceProcess:
                     self.request_stop()
                 self.get_status()
                 if not self._process.is_alive():
+                    if self._communication is not None:
+                        self._communication.request_stop(self.run_id)
                     break
         finally:
-            if self._udp_feedback_log is not None:
-                self._udp_client.stop_feedback_log()
+            self._finish_communication()
+
+    def prepare_communication(self):
+        """在普通控制交接前绑定目标来源，初始帧之后由通信进程持续更新目标。"""
+        if self._udp_client is None or self._communication_attached:
+            return
+        self._udp_client.attach_impedance(
+            run_id=self.run_id, source=self.reference_source, parameters=self.parameters,
+            directory=self.directory, submitted_seq=self._reference_publisher.sequence,
+            control_event_seq=self._control_event_seq)
+        self._communication_attached = True
+
+    def _finish_communication(self):
+        if not self._communication_attached:
+            return
+        try:
+            self._udp_client.finish_impedance(self.run_id)
+        except (RuntimeError, OSError, TimeoutError, EOFError) as exc:
+            self._communication_error = str(exc)
+        finally:
+            self._communication_attached = False
 
     def submit_reference(self, frame):
-        try:
-            with self._submit_lock:
-                if self._event.is_set():
-                    return False
-                age = frame.check(self.run_id, time.monotonic(), self.parameters)
-                if frame.source != self.reference_source:
-                    raise ValueError("运行中不能切换目标源")
-                if frame.source_seq <= self._submitted_seq:
-                    return False
-                remaining = self.parameters["SOURCE_TIMEOUT_S"] - age
-                # 冻结帧的字段由 IPC 立即序列化，六轴元组无需事先深复制。
-                if not self._reference_slot.publish(vars(frame), blocking=True, timeout=remaining):
-                    raise TimeoutError("目标在等待 IPC 提交时已过期")
-                self._submitted_seq = frame.source_seq
-                self._input_wakeup.set()
-                return True
-        except (ValueError, TypeError, TimeoutError) as exc:
-            self.request_stop(str(exc))
-            raise
+        return self._reference_publisher.submit(frame)
 
     def request_stop(self, reason=None):
         with self._status_lock:
@@ -276,6 +317,8 @@ class ImpedanceProcess:
                     self._stop_reason_slot.publish({"stop_reason": reason})
             finally:
                 self._event.set()
+                if self._communication is not None:
+                    self._communication.request_stop(self.run_id)
                 self._input_wakeup.set()
 
     def stop(self):
@@ -307,7 +350,8 @@ class ImpedanceProcess:
         if self._process.pid:
             self.request_stop(error)
             return
-        self._event.set()
+        self.request_stop(error)
+        self._finish_communication()
         self._status.update(
             active=False, phase="CANCELLED", stopped_confirmed=True, last_error=error
         )
@@ -320,3 +364,6 @@ class ImpedanceProcess:
             self._bridge.join()
         if self._process.pid:
             self._process.join(4)
+            if self._process.is_alive():
+                raise RuntimeError("阻抗进程尚未退出，不能复用通信共享内存")
+        self._finish_communication()

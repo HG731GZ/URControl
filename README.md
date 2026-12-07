@@ -91,6 +91,10 @@ python -m pip --version
 
 从端 UDP 反馈沿用本地 200 Hz（5 ms）节拍，统一在 `network/udp_settings.py` 配置。没有首个主端包或尚未连接机器人时也继续发反馈；每次只发本轮最新快照，不重发失败的旧帧。纯网络测量可在 PyCharm 按模块 `tools.diagnostics.udp_diagnostic` 运行，无需参数；顶部 `TEST_MODE` 默认 network、`TEST_DURATION_S` 默认 120 秒，不连接驱动。独立诊断将 UDP 日志保存到项目 `logs/udp/`；`main.py` 的阻抗遥操作和阻抗文件轨迹另在各轮目录保存 200 Hz 发送反馈 `udp_feedback.csv`。机械臂反馈不依赖夹爪，夹爪不可用时三个反馈字段为 `NaN`，详见 [UDP 协议](docs/URControl_项目现状.md#udp-protocol)。无末端负载测试仍使用 UR 端当前的负载与 TCP 配置，程序不根据夹爪通信状态自动改写这些配置。
 
+UDP 收发、200 Hz 反馈定时器和遥操作目标适配器由独立 `UDPCommunication` 进程运行，入口为 [udp_process.py](UR_Utils/udp_process.py)。目标直接写入阻抗后端的共享内存槽；后端将反馈、采纳身份和状态直接发布给通信进程。界面仅提供普通控制与夹爪缓存、读取监视快照及发出启停操作，阻抗高频数据不经界面转发。日志仍由实际发送路径提交，在通信进程的日志线程解包落盘。父进程租约、源断流停止、运动约束和停止确认流程保留，通信进程心跳失效也交给原停止流程处理。主程序不再修改全局 Python 线程切换间隔。
+
+2026-12-07 的 30 秒本机回环人工采样中，父进程每 20 ms 执行 15 ms Python CPU 负载，并每秒额外持有 GIL 100 ms；保持默认 5 ms 线程切换和完整 CSV，发送为 200.001 Hz、适配器为 200.000 Hz，发送间隔 P99 5.291 ms、最大 5.388 ms，无发送失败或日志丢弃。模拟主端退出后的轨迹反馈仍约 200 Hz，`q_source/qd_source` 与模拟轨迹源一致。结果见 [通信进程采样](results/udp_process_20261207/busy_30s/profile.json)；这是无设备的回环结果，重启后仍需人工复核实际界面、相机和实机组合。元数据中的 `writer_process_id` 和 `python_thread_switch_interval_s` 保存实际日志进程及线程切换配置。
+
 ## classic 界面与屏幕适配
 
 主程序直接加载经典界面，保留原有控件位置和配色。窗口根据完整内容、状态栏和系统标题栏适配鼠标所在显示器；自动模式优先完整显示，小屏幕或大字号时通过滚动条查看。右上角“界面大小”支持自动、90%、110%、125%，按显示器记忆；拖动到另一显示器后重新适配，已最大化的窗口保持最大化。
@@ -399,7 +403,7 @@ K、黏性补偿全 1、指令力矩幅值上限 `[24,32,24,12,12,12]` N·m、�
 
 离线模拟主端接收的数据时，直接读取 CSV 中的关节状态、参考、力矩等数值列；按相邻 `t3_us` 差值恢复发送节奏，可用 `success=1` 筛选本机发送成功的行。此日志保存发送字段，不包含真实网络传输延迟或主端丢包，`sendto` 成功也不证明主端收到。阻抗文件轨迹播放时，`q_source/qd_source` 保存对应采纳目标的文件位置和源速度，与 `reference.csv` 的 `q_source/qd_source_raw` 一致；速度沿用当前播放模式及倍率换算，不使用参考模型速度或限幅后的输入速度。文件轨迹的主端会话、命令序号为 0，遥操作原有的主端断流停止条件不变。
 
-`metadata.json.udp_feedback_log` 关联新表、`udp_feedback_metadata.json` 和 `udp_feedback_summary.json`；结束摘要独立报告记录条数、发送失败数、日志队列丢弃及写盘错误。记录覆盖阻抗进程启动、运行及停止确认，字段展开和磁盘写入在独立日志线程完成。没有发送器的独立 CLI 播放不会生成此表；`ImpedanceProcess` 或 `start_impedance` 调用者可传入正在发送反馈的 `udp_client` 绑定同一记录链路。完整列定义见 [UDP 反馈日志字段](logs/日志字段说明.md#udp-发送反馈)。
+`metadata.json.udp_feedback_log` 关联新表、`udp_feedback_metadata.json` 和 `udp_feedback_summary.json`；结束摘要独立报告记录条数、发送失败数、日志队列丢弃及写盘错误。记录覆盖阻抗进程启动、运行及停止确认，字段展开和磁盘写入在独立日志线程完成。没有发送器的独立 CLI 播放不会生成此表；`ImpedanceProcess` 或 `start_impedance` 调用者可通过 `udp_client` 传入已启动的 `URUDPProcess`，遥操作同时传入启动监视快照中的 `control_event_seq`。控制权交接前调用 `prepare_communication()` 开始供帧，正常 `start_impedance` 入口自动完成这一步。完整列定义见 [UDP 反馈日志字段](logs/日志字段说明.md#udp-发送反馈)。
 
 遥操作阻抗以 500 Hz 订阅从端 RTDE 的 `actual_TCP_force`。每个收到的标准帧把 Fx、Fy、Fz（N）和 Mx、My、Mz（N·m）与同帧的 `timestamp`、实际关节位置/速度写入 `standard.csv`，向量分别展开为六列；三轴力与三轴力矩均保留控制器原值。轨迹自动日志的标准状态集中在遥测目录，不另外写 `standard.csv`。
 

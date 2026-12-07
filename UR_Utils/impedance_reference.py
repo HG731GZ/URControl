@@ -2,6 +2,8 @@
 
 from dataclasses import dataclass
 import math
+import threading
+import time
 
 
 @dataclass(frozen=True)
@@ -52,4 +54,35 @@ class JointTargetFrame:
         ):
             raise ValueError("目标超出绝对关节范围")
         return age
+
+
+class ReferencePublisher:
+    """在目标来源边界校验并提交最新帧，父进程首帧与通信进程适配器共用。"""
+
+    def __init__(self, run_id, source, parameters, slot, wakeup, stopped, request_stop, sequence=0):
+        self.run_id, self.source, self.parameters = run_id, source, parameters
+        self.slot, self.wakeup = slot, wakeup
+        self.stopped, self.request_stop = stopped, request_stop
+        self.sequence = sequence
+        self.lock = threading.Lock()
+
+    def submit(self, frame):
+        try:
+            with self.lock:
+                if self.stopped():
+                    return False
+                age = frame.check(self.run_id, time.monotonic(), self.parameters)
+                if frame.source != self.source:
+                    raise ValueError("运行中不能切换目标源")
+                if frame.source_seq <= self.sequence:
+                    return False
+                remaining = self.parameters["SOURCE_TIMEOUT_S"] - age
+                if not self.slot.publish(vars(frame), blocking=True, timeout=remaining):
+                    raise TimeoutError("目标在等待 IPC 提交时已过期")
+                self.sequence = frame.source_seq
+                self.wakeup.set()
+                return True
+        except (ValueError, TypeError, TimeoutError) as exc:
+            self.request_stop(str(exc))
+            raise
 

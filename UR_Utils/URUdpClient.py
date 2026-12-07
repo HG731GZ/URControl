@@ -278,6 +278,7 @@ class URUDPClient:
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             sock.settimeout(self.recv_timeout)
             sock.bind((self.bind_host, self.bind_port))
+            self.bind_port = sock.getsockname()[1]
         except OSError:
             sock.close()
             raise

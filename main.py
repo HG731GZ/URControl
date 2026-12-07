@@ -27,7 +27,8 @@ from UR_Utils.URRTDEController import URRTDEController
 from UR_Utils.URRTDETorqueClient import URRTDETorqueClient
 from UR_Utils.URCompensatedTorqueReader import URCompensatedTorqueReader
 from UR_Utils.URTcpClient import URTcpError
-from UR_Utils.URUdpClient import URUDPClient, UDPControlMode, TeleopState, UDPFeedback
+from UR_Utils.URUdpClient import UDPControlMode, TeleopState, UDPFeedback
+from UR_Utils.udp_process import URUDPProcess
 from UR_Utils.ur5e_visualizer import UR5eDualVisualizer
 
 UR_REAL_IP = '192.168.3.15'
@@ -79,8 +80,8 @@ class MainWindow(TrajectoryIntegration, ImpedanceIntegration, QMainWindow):
         self._udp_samples_enabled = False
         self._udp_link_notice = None
         self._udp_follow_event_seq = 0
-        self._udp_feedback_thread = None
-        self._udp_feedback_stop = threading.Event()
+        self._udp_auxiliary_thread = None
+        self._udp_auxiliary_stop = threading.Event()
         self.gripper = None
         self.robot_state = None
         self.robot_ready = False
@@ -110,15 +111,13 @@ class MainWindow(TrajectoryIntegration, ImpedanceIntegration, QMainWindow):
         self.camera_timer.start(50)
 
     def initialize_devices(self):
-        if UDP_FEEDBACK_HZ <= 0 or not np.isfinite(UDP_FEEDBACK_HZ):
-            raise ValueError('UDP_FEEDBACK_HZ 必须为有限正数')
-        self.udp_client = URUDPClient(bind_host=udp_settings.LOCAL_IP, bind_port=UDP_LOCAL_PORT,
-                                      peer=(UDP_REMOTE_IP, UDP_REMOTE_PORT))
+        self.udp_client = URUDPProcess(bind_host=udp_settings.LOCAL_IP, bind_port=UDP_LOCAL_PORT,
+                                      peer=(UDP_REMOTE_IP, UDP_REMOTE_PORT), frequency=UDP_FEEDBACK_HZ)
         self.udp_client.start()
-        self._udp_feedback_thread = threading.Thread(
-            name='UDPFeedbackTimer', target=run_periodic, daemon=True,
-            args=(UDP_FEEDBACK_HZ, self._udp_feedback_stop, self.send_udp_feedback))
-        self._udp_feedback_thread.start()
+        self._udp_auxiliary_thread = threading.Thread(
+            name='UDPAuxiliarySnapshot', target=run_periodic, daemon=True,
+            args=(UDP_FEEDBACK_HZ, self._udp_auxiliary_stop, self.publish_udp_auxiliary))
+        self._udp_auxiliary_thread.start()
         self.camera_1 = Camera('d405', resolution=CAMERA_RESOLUTION, fps=CAMERA_FPS, rotation=180)
         self.camera_2 = Camera('d435i', resolution=(640, 480), fps=CAMERA_FPS, rotation=90)
 
@@ -736,16 +735,17 @@ class MainWindow(TrajectoryIntegration, ImpedanceIntegration, QMainWindow):
             return None
         return self.torque_client if SHOW_RAW_JOINT_TORQUES else self.compensated_torque_client
 
-    def send_udp_feedback(self):
-        """缓存快照与设备断开互斥；断开期间仍继续本地反馈节拍。"""
+    def publish_udp_auxiliary(self):
+        """发布普通控制及夹爪缓存；网络发送节拍由独立通信进程负责。"""
         with self._udp_snapshot_lock:
-            self._queue_udp_feedback()
+            self._publish_udp_auxiliary()
 
-    def _queue_udp_feedback(self):
-        """四组来源各保留原时间；即使未连接驱动，也按本地节拍发送缺测反馈。"""
-        raw_reader = self.torque_client if self._udp_samples_enabled else None
+    def _publish_udp_auxiliary(self):
+        """阻抗反馈由后端直达通信进程；界面只补充夹爪，不中转阻抗样本。"""
+        ordinary = self._udp_samples_enabled and self.control_source != 'impedance'
+        raw_reader = self.torque_client if ordinary else None
         standard = None if raw_reader is None else raw_reader.get_snapshot()
-        controller = self.rtde_controller if self._udp_samples_enabled else None
+        controller = self.rtde_controller if ordinary else None
         if controller is None:
             samples = dict(standard=standard, control=None, measured=None, acceleration=None,
                            reference_source=0, teleop_state=TeleopState.OFF, applied=None)
@@ -1015,8 +1015,8 @@ class MainWindow(TrajectoryIntegration, ImpedanceIntegration, QMainWindow):
         if self.impedance_window is not None:
             self.impedance_window.hide()
             self.impedance_window.deleteLater()
-        self._udp_feedback_stop.set()
-        self._udp_feedback_thread.join()
+        self._udp_auxiliary_stop.set()
+        self._udp_auxiliary_thread.join()
         self.udp_client.stop()
         for camera in (self.camera_1, self.camera_2):
             if camera is not None:
