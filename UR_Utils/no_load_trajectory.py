@@ -124,12 +124,30 @@ class NoLoadTrajectory:
         vmax, amax = reference_motion_limits(config, reference_source)
         if np.any(np.abs([self.q_min, self.q_max]) > config["JOINT_POSITION_LIMIT_RAD"]):
             raise ValueError("轨迹超出绝对关节范围")
+        # 阻抗实验允许源目标超限，机器人端仍执行原参考整形和实际速度停止保护。
+        # servoJ 直接跟随位置目标，继续保留全部速度、加速度预算检查。
+        if reference_source == "trajectory":
+            return
         if np.any(np.asarray(self.peak_speed) * ratio > np.asarray(vmax) * .9):
             raise ValueError("所选播放频率超过已应用参数的参考速度预算")
         if np.any(np.asarray(self.peak_acceleration) * ratio**2 > np.asarray(amax) * .9):
             raise ValueError("所选播放频率超过已应用参数的参考加速度预算")
         if np.any(np.asarray(self.peak_speed) * ratio >= np.asarray(config["ACTUAL_MAX_QD_RAD_S"])):
             raise ValueError("所选播放频率达到实际速度停止阈值")
+
+    def reference_limit_warnings(self, config, play_hz):
+        """报告超出阻抗源目标预算的各轴；不修改机器人工作限值。"""
+        vmax, amax = map(np.asarray, reference_motion_limits(config, "trajectory"))
+        ratio = self.speed_ratio(play_hz)
+        velocity = np.asarray(self.peak_speed) * ratio
+        acceleration = np.asarray(self.peak_acceleration) * ratio**2
+        messages = []
+        for j in range(6):
+            if velocity[j] > .9*vmax[j]:
+                messages.append(f"J{j+1} 目标速度 {velocity[j]:.3f} rad/s（工作限速的 {velocity[j]/vmax[j]:.2f} 倍）")
+            if acceleration[j] > .9*amax[j]:
+                messages.append(f"J{j+1} 目标加速度 {acceleration[j]:.2f} rad/s²（工作限值的 {acceleration[j]/amax[j]:.2f} 倍）")
+        return messages
 
     def bind(self, anchor, config, play_hz, *, reference_source="trajectory"):
         self.validate_playback(config, play_hz, reference_source=reference_source)

@@ -27,7 +27,7 @@
         <widget class="QComboBox" name="comboBox_TrajectoryMode">
          <item><property name="text"><string>RTDE servoJ</string></property></item>
          <item><property name="text"><string>遥操作阻抗</string></property></item>
-         <property name="toolTip"><string>阻抗播放复用已应用的遥操作参考模型和力矩计算。文件目标按播放模式和频率提供，力矩闭环保持 500 Hz；运行前要求静止、位于起点且速度滑条为 100%。</string></property>
+         <property name="toolTip"><string>阻抗播放允许文件目标超过参考速度或加速度预算，并显示超限提示；机器人参考整形、实际速度停止阈值和力矩保护保持不变。servoJ 仍拒绝超限文件。运行前要求静止、位于起点且速度滑条为 100%。</string></property>
         </widget>
        </item>
        <item row="1" column="0">
@@ -85,6 +85,14 @@
        </item>
        <item row="5" column="4">
         <widget class="QPushButton" name="pushButton_TrajectoryOpenLog"><property name="text"><string>打开日志目录</string></property><property name="enabled"><bool>false</bool></property><property name="toolTip"><string>查看本轮轨迹副本、参数、控制日志、自动遥测和结束摘要。</string></property></widget>
+       </item>
+       <item row="6" column="0" colspan="5">
+        <widget class="QLabel" name="label_TrajectoryWarning">
+         <property name="text"><string>阻抗目标超限提示</string></property>
+         <property name="wordWrap"><bool>true</bool></property>
+         <property name="visible"><bool>false</bool></property>
+         <property name="styleSheet"><string>color: #a84300; font-weight: bold;</string></property>
+        </widget>
        </item>
       </layout>
      </widget>

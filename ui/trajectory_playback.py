@@ -145,6 +145,7 @@ class TrajectoryPanel(QtCore.QObject):
     def describe(self):
         t = self.trajectory
         self.config_error = None
+        self.ui.label_TrajectoryWarning.hide()
         duration = 0 if t is None else t.duration(self.play_hz)
         self.ui.progressBar_Trajectory.setValue(0)
         self.ui.progressBar_Trajectory.setFormat(f"0.0 / {duration:.1f} s")
@@ -168,13 +169,19 @@ class TrajectoryPanel(QtCore.QObject):
             detail = (f"{motion} · {duration:g} s · 原始 {len(t.rows)} 点 → 播放 {t.point_count(self.play_hz)} 点 · "
                       f"六轴最大速度峰值 {max(t.peak_speed) * ratio:.3f} rad/s")
             try:
-                self.config()
+                cfg = self.config()
             except ValueError as exc:
                 self.config_error = str(exc)
                 detail += "\n不能播放：" + self.config_error
             else:
                 if self.mode == "impedance":
                     detail += f" · 阻抗参数 v{self.parameters.revision}"
+                    warnings = t.reference_limit_warnings(cfg, self.play_hz)
+                    if warnings:
+                        self.ui.label_TrajectoryWarning.setText(
+                            "阻抗文件目标超出参考预算：\n" + "；".join(warnings)
+                            + "\n实际运动仍受阻抗限速、参考整形和停止保护约束；文件目标速度不是实际速度。")
+                        self.ui.label_TrajectoryWarning.show()
                     if self.parameters.dirty:
                         detail += "（有未应用修改）"
             self.ui.label_TrajectoryInfo.setText(detail)
@@ -345,6 +352,12 @@ class TrajectoryIntegration:
             return
         self._trajectory_run_mode = None
         if panel.mode == 'impedance':
+            warnings = panel.trajectory.reference_limit_warnings(cfg, panel.play_hz)
+            if warnings:
+                QtWidgets.QMessageBox.information(
+                    self, '阻抗目标超限提示', "\n".join(warnings)
+                    + "\n\n本次播放用于超限参考实验。机器人工作限速、力矩和停止保护保持不变。"
+                    + "轨迹中的固定保持段按时间执行，不等待实时到位。")
             if not self.start_impedance_run(dict(reference_source='trajectory',
                                                 trajectory=panel.trajectory, play_hz=panel.play_hz), 'no_load'):
                 return
