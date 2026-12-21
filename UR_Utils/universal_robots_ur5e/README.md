@@ -1,37 +1,60 @@
-# Universal Robots UR5e Description (MJCF)
+# UR5e · CTAG2F90D · D435i
 
-> [!IMPORTANT]
-> Requires MuJoCo 2.3.3 or later.
+主界面和遥操作窗口默认使用 [ur5e.xml](ur5e.xml)。实际模型和半透明目标模型共用同一套网格，均显示闭合夹钳。张开模型可独立加载，两套外观均不随夹爪反馈切换。重启程序即可刷新缓存。
 
-## Changelog
+保留模型与 `assets/` 的相对位置。项目的 `UR5eKinematics` 已对 MJCF 做基座旋转修正。独立使用 Pinocchio 时，可直接加载 URDF，并将模型所在目录作为网格查找目录。
 
-模型版本记录已整合至[项目现状](../../docs/URControl_项目现状.md#model-provenance)。
+| 夹钳姿态 | 带地面场景 | MJCF | URDF |
+|---|---|---|---|
+| 闭合 0 mm | [scene.xml](scene.xml) | [ur5e.xml](ur5e.xml) | [ur5e.urdf](ur5e.urdf) |
+| 张开 90 mm | [scene_open.xml](scene_open.xml) | [ur5e_open.xml](ur5e_open.xml) | [ur5e_open.urdf](ur5e_open.urdf) |
 
-## Overview
+![两种夹钳姿态和共用碰撞包络](tool_preview.png)
+
+## 使用说明
+
+- 带地面场景先载入 home 关键帧再运行。六轴全零时相机和支架会与地面相交。
+- 机械臂保留六个关节。D435i、支架、两片配合法兰和夹钳共同组成一个固定刚体 ctag2f90d。两种姿态为独立静态模型。
+- 两种姿态共用 14 个碰撞胶囊，覆盖两套末端外形。URDF 用圆柱和端球表示相同包络。适合整体避障，未模拟夹持接触或连续开合。
+- URDF 的关节速度上限暂填 π rad/s。Pinocchio 4.0.0 直接加载 MJCF 时会忽略固定基座绕 Z 轴的 180° 旋转，使用 URDF 可与 MuJoCo 世界坐标对齐。
+
+离线界面预览可运行 `python -m tools.preview_ui` 或 `python -m tools.preview_ui --teleop-impedance`。
+
+## 法兰与备选 TCP
+
+`ctag2f90d` 原点位于腕部网格安装面，相对 `wrist_3_link` 的平移为 `(0, 0.0989, 0)` m。项目沿用原来的 `attachment_site` 作为零偏置 TCP，位于安装面沿工具 +Z 方向 1.1 mm 处。
+
+tcp_pad_center 位于闭合夹垫接触面的中心。MJCF 以 site 表示，URDF 以固定坐标系表示。其方向与 attachment_site 一致，+Z 指向夹指，X 沿开合方向，相机位于 −Y 侧。
+
+| 参考坐标系 | TCP 平移量 (x, y, z)，单位 mm |
+|---|---|
+| 腕部安装面 ctag2f90d | (0, 0, 198.200837) |
+| attachment_site | (0, 0, 197.100837) |
+| wrist_3_link | (0, 297.100837, 0) |
+
+这些偏置根据装配几何计算，尚未做实机标定。
+
+## 末端负载
+
+2026-12-21 通过 RTDE 只读查询 UR 控制器（版本 5.26.3.0），将当前配置同步到两种姿态的 URDF 和 MJCF。负载仅计入固定刚体 `ctag2f90d`，不包含腕部自身质量。
+
+| RTDE 字段 | 控制器配置 | 模型中的含义 |
+|---|---|---|
+| `payload` | 1.12 kg | 末端总质量 |
+| `payload_cog` | (0.008, −0.005, 0.046) m | 质心相对法兰安装面的位置 |
+| `payload_inertia` | (0.001859, 0.001859, 0.001859, 0, 0, 0) kg·m² | 绕质心的惯量，顺序为 Ixx、Iyy、Izz、Ixy、Ixz、Iyz |
+
+两种夹钳姿态共用同一组配置值，未单独辨识各姿态的惯量。查询时控制器的 `tcp_offset` 六项均为零。字段和坐标约定见 [UR RTDE 指南](https://docs.universal-robots.com/tutorials/communication-protocol-tutorials/rtde-guide.html) 与 [UR 负载参数说明](https://www.universal-robots.com/manuals/EN/HTML/SW5_26/Content/prod-scriptmanual/all_scripts/set_target_payload.htm)。
+
+## 模型来源
+
+版本记录见[项目现状](../../docs/URControl_项目现状.md#model-provenance)。末端网格由用户提供的 CAD 导出，机械臂沿用原有 UR5e 模型，要求 MuJoCo 2.3.3 或更高版本。
 
 This package contains a simplified robot description (MJCF) of the
 [UR5e](https://www.universal-robots.com/products/ur5-robot/) developed by
 [Universal Robots](https://www.universal-robots.com/). It is derived from the
 [publicly available URDF
 description](https://github.com/ros-industrial/universal_robot/tree/kinetic-devel/ur_e_description).
-
-## 本项目的夹钳装配
-
-`ur5e.xml` 是主界面和遥操作窗口共用的模型入口，已合并用户提供的 CTAG2F90D 夹钳。11 个 STL 网格统一存放在 `assets/ctag2f90d/`；原 `UR5e/` 中重复的 20 个机械臂 OBJ 网格及独立仿真 XML 已清理。
-
-夹钳以 CAD 零位的闭合外观固定在 `wrist_3_link` 下，实际模型与半透明目标模型都会跟随各自的六轴姿态显示夹钳。夹钳网格采用 `gripper_visual`，密度为零、接触关闭；模型保留机械臂的 6 个关节和 6 个驱动，不包含夹钳开合动画、驱动器或闭环仿真约束。
-
-安装参数按网格的实际接触面确定，单位均为米：
-
-| 项目 | 数值 |
-|---|---|
-| 腕部网格的法兰端面 | `wrist_3_link` 局部 `y ≈ 0.0989` |
-| 夹钳底座后安装面 | 夹钳局部 `z = -0.014` |
-| 夹钳根节点 `ctag2f90d` | `pos="0 0.1129 0"`，`quat="0.5 -0.5 0.5 0.5"` |
-
-该旋转把夹钳的局部 +Z 轴对齐腕部的 +Y 轴，再绕该法兰轴旋转 +90°，按用户实机观察修正夹钳朝向。安装面落在 `0.1129 - 0.014 = 0.0989`，消除原 `pos="0 0.12 0"` 留下的约 7.1 mm 间隙。`attachment_site` 继续表示原法兰坐标系，TCP 按现有工具偏置计算；夹钳尖端不是自动标定的 TCP。
-
-已通过 Pinocchio 模型加载、MuJoCo 的 `ur5e.xml` / `scene.xml` 编译及项目 OpenGL 渲染器的离线多视角预览。桌面离线预览入口为 `python -m tools.preview_ui` 和 `python -m tools.preview_ui --teleop-impedance`。
 
 以下为上游原始裸臂模型示意：
 
@@ -56,6 +79,6 @@ description](https://github.com/ros-industrial/universal_robot/tree/kinetic-deve
 9. Manually designed collision geometries.
 10. Added `scene.xml` which includes the robot, with a textured ground plane, skybox and haze.
 
-## License
+## 授权
 
-原始 UR5e 模型采用 [BSD-3-Clause License](LICENSE)。`assets/ctag2f90d/` 为本次用户提供的夹钳资源，来源目录未附单独的授权说明。
+原始 UR5e 模型采用 [BSD-3-Clause License](LICENSE)。

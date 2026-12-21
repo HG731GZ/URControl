@@ -83,13 +83,13 @@ attribute vec3 a_position;
 attribute vec3 a_normal;
 
 uniform mat4 u_mvp;
-uniform mat4 u_model;
+uniform mat4 u_model_view;
 
 varying vec3 v_normal;
 
 void main()
 {
-    v_normal = normalize(mat3(u_model) * a_normal);
+    v_normal = normalize(mat3(u_model_view) * a_normal);
     gl_Position = u_mvp * vec4(a_position, 1.0);
 }
 """
@@ -104,7 +104,7 @@ varying vec3 v_normal;
 void main()
 {
     vec3 normal = normalize(v_normal);
-    vec3 light_dir = normalize(vec3(1.0, 2.0, 1.0));
+    vec3 light_dir = normalize(vec3(-0.55, 0.75, 1.0));
     vec3 half_dir = normalize(light_dir + vec3(0.0, 0.0, 1.0));
 
     float diffuse = max(dot(normal, light_dir), 0.0);
@@ -113,7 +113,8 @@ void main()
         specular = pow(max(dot(normal, half_dir), 0.0), 32.0);
     }
 
-    vec3 rgb = u_color.rgb * (0.25 + 0.55 * diffuse) + vec3(0.20 * specular);
+    float fill = max(dot(normal, normalize(vec3(1.0, -0.3, 0.5))), 0.0);
+    vec3 rgb = u_color.rgb * (0.35 + 0.65 * diffuse + 0.25 * fill) + vec3(0.20 * specular);
     gl_FragColor = vec4(rgb, u_color.a);
 }
 """
@@ -314,7 +315,7 @@ class ArcballCamera:
 
 
 class GLMesh:
-    """单个 OBJ mesh 的 GPU 资源缓存。"""
+    """单个 OBJ 或 STL 网格的 GPU 资源缓存。"""
 
     _gpu_cache: Dict[Tuple[QtGui.QOpenGLContext, str, int, int], _MeshGpuResource] = {}
 
@@ -458,7 +459,7 @@ class RobotGLWidget(QOpenGLWidget):
         self._mesh_program: Optional[int] = None
         self._line_program: Optional[int] = None
         self._mesh_u_mvp = -1
-        self._mesh_u_model = -1
+        self._mesh_u_model_view = -1
         self._mesh_u_color = -1
         self._line_u_mvp = -1
 
@@ -521,7 +522,7 @@ class RobotGLWidget(QOpenGLWidget):
         )
 
         self._mesh_u_mvp = glGetUniformLocation(self._mesh_program, "u_mvp")
-        self._mesh_u_model = glGetUniformLocation(self._mesh_program, "u_model")
+        self._mesh_u_model_view = glGetUniformLocation(self._mesh_program, "u_model_view")
         self._mesh_u_color = glGetUniformLocation(self._mesh_program, "u_color")
         self._line_u_mvp = glGetUniformLocation(self._line_program, "u_mvp")
 
@@ -617,8 +618,9 @@ class RobotGLWidget(QOpenGLWidget):
 
         glUseProgram(self._mesh_program)
         for item, transform in zip(self._items, transforms):
-            model = _as_mat4(transform)
-            mvp = proj @ view @ model
+            # 让光源随视角转动，避免默认视角下的深色夹钳完全背光。
+            model_view = view @ _as_mat4(transform)
+            mvp = proj @ model_view
             color = item.spec.color
             glUniform4f(
                 self._mesh_u_color,
@@ -627,7 +629,7 @@ class RobotGLWidget(QOpenGLWidget):
                 float(color[2]),
                 float(alpha),
             )
-            _set_mat4(self._mesh_u_model, model)
+            _set_mat4(self._mesh_u_model_view, model_view)
             _set_mat4(self._mesh_u_mvp, mvp)
             item.mesh.draw()
         glUseProgram(0)

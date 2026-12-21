@@ -1,0 +1,725 @@
+<?xml version='1.0' encoding='utf-8'?>
+<robot name="ur5e">
+  <mujoco>
+    <compiler strippath="false" discardvisual="false" fusestatic="false" />
+  </mujoco>
+  <!-- 原 MJCF 无速度上限。URDF 的 velocity 使用占位值 π rad/s。关节范围和力矩上限取自 MJCF。 -->
+  <!-- 原机械臂胶囊体在 URDF 中由圆柱和两个端球表示。驱动增益和电机转子惯量保留在 MJCF 中。 -->
+  <material name="black">
+    <color rgba="0.033 0.033 0.033 1" />
+  </material>
+  <material name="jointgray">
+    <color rgba="0.278 0.278 0.278 1" />
+  </material>
+  <material name="linkgray">
+    <color rgba="0.82 0.82 0.82 1" />
+  </material>
+  <material name="urblue">
+    <color rgba="0.49 0.678 0.8 1" />
+  </material>
+  <material name="gripper_body">
+    <color rgba="0.219 0.239 0.265 1" />
+  </material>
+  <material name="d435i_housing">
+    <color rgba="0.66 0.71 0.74 1" />
+  </material>
+  <material name="camera_bracket">
+    <color rgba="0.91 0.91 0.89 1" />
+  </material>
+  <material name="flange_metal">
+    <color rgba="0.48 0.52 0.56 1" />
+  </material>
+  <link name="world" />
+  <link name="base">
+    <inertial>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <mass value="4.0" />
+      <inertia ixx="0.00443333156" ixy="0" ixz="0" iyy="0.00443333156" iyz="0" izz="0.0072" />
+    </inertial>
+    <visual name="base_0">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="assets/base_0.obj" scale="1 1 1" />
+      </geometry>
+      <material name="black" />
+    </visual>
+    <visual name="base_1">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="assets/base_1.obj" scale="1 1 1" />
+      </geometry>
+      <material name="jointgray" />
+    </visual>
+  </link>
+  <joint name="world_to_base" type="fixed">
+    <parent link="world" />
+    <child link="base" />
+    <origin xyz="0 0 0" rpy="0 0 3.141592653589793" />
+  </joint>
+  <link name="shoulder_link">
+    <inertial>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <mass value="3.7" />
+      <inertia ixx="0.0102675" ixy="0" ixz="0" iyy="0.0102675" iyz="0" izz="0.00666" />
+    </inertial>
+    <visual name="shoulder_0">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="assets/shoulder_0.obj" scale="1 1 1" />
+      </geometry>
+      <material name="urblue" />
+    </visual>
+    <visual name="shoulder_1">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="assets/shoulder_1.obj" scale="1 1 1" />
+      </geometry>
+      <material name="black" />
+    </visual>
+    <visual name="shoulder_2">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="assets/shoulder_2.obj" scale="1 1 1" />
+      </geometry>
+      <material name="jointgray" />
+    </visual>
+    <collision name="shoulder_link_collision_1">
+      <origin xyz="0 0 -0.04" rpy="0 0 0" />
+      <geometry>
+        <cylinder radius="0.06" length="0.12" />
+      </geometry>
+    </collision>
+    <collision name="shoulder_link_collision_1_a">
+      <origin xyz="0 0 -0.1" rpy="0 0 0" />
+      <geometry>
+        <sphere radius="0.06" />
+      </geometry>
+    </collision>
+    <collision name="shoulder_link_collision_1_b">
+      <origin xyz="0 0 0.02" rpy="0 0 0" />
+      <geometry>
+        <sphere radius="0.06" />
+      </geometry>
+    </collision>
+  </link>
+  <joint name="shoulder_pan_joint" type="revolute">
+    <parent link="base" />
+    <child link="shoulder_link" />
+    <origin xyz="0 0 0.163" rpy="0 0 0" />
+    <axis xyz="0 0 1" />
+    <limit lower="-6.28319" upper="6.28319" effort="150" velocity="3.141592653589793" />
+  </joint>
+  <link name="upper_arm_link">
+    <inertial>
+      <origin xyz="0 0 0.2125" rpy="0 0 0" />
+      <mass value="8.393" />
+      <inertia ixx="0.133886" ixy="0" ixz="0" iyy="0.133886" iyz="0" izz="0.0151074" />
+    </inertial>
+    <visual name="upperarm_0">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="assets/upperarm_0.obj" scale="1 1 1" />
+      </geometry>
+      <material name="linkgray" />
+    </visual>
+    <visual name="upperarm_1">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="assets/upperarm_1.obj" scale="1 1 1" />
+      </geometry>
+      <material name="black" />
+    </visual>
+    <visual name="upperarm_2">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="assets/upperarm_2.obj" scale="1 1 1" />
+      </geometry>
+      <material name="jointgray" />
+    </visual>
+    <visual name="upperarm_3">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="assets/upperarm_3.obj" scale="1 1 1" />
+      </geometry>
+      <material name="urblue" />
+    </visual>
+    <collision name="upper_arm_link_collision_1">
+      <origin xyz="0 -0.04 0" rpy="1.5707963267948966 0 0" />
+      <geometry>
+        <cylinder radius="0.06" length="0.12" />
+      </geometry>
+    </collision>
+    <collision name="upper_arm_link_collision_1_a">
+      <origin xyz="0 0.02 0" rpy="0 0 0" />
+      <geometry>
+        <sphere radius="0.06" />
+      </geometry>
+    </collision>
+    <collision name="upper_arm_link_collision_1_b">
+      <origin xyz="0 -0.1 0" rpy="0 0 0" />
+      <geometry>
+        <sphere radius="0.06" />
+      </geometry>
+    </collision>
+    <collision name="upper_arm_link_collision_2">
+      <origin xyz="0 0 0.2" rpy="0 0 0" />
+      <geometry>
+        <cylinder radius="0.05" length="0.4" />
+      </geometry>
+    </collision>
+    <collision name="upper_arm_link_collision_2_a">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <sphere radius="0.05" />
+      </geometry>
+    </collision>
+    <collision name="upper_arm_link_collision_2_b">
+      <origin xyz="0 0 0.4" rpy="0 0 0" />
+      <geometry>
+        <sphere radius="0.05" />
+      </geometry>
+    </collision>
+  </link>
+  <joint name="shoulder_lift_joint" type="revolute">
+    <parent link="shoulder_link" />
+    <child link="upper_arm_link" />
+    <origin xyz="0 0.138 0" rpy="0 1.5707963267948966 0" />
+    <axis xyz="0 1 0" />
+    <limit lower="-6.28319" upper="6.28319" effort="150" velocity="3.141592653589793" />
+  </joint>
+  <link name="forearm_link">
+    <inertial>
+      <origin xyz="0 0 0.196" rpy="0 0 0" />
+      <mass value="2.275" />
+      <inertia ixx="0.0311796" ixy="0" ixz="0" iyy="0.0311796" iyz="0" izz="0.004095" />
+    </inertial>
+    <visual name="forearm_0">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="assets/forearm_0.obj" scale="1 1 1" />
+      </geometry>
+      <material name="urblue" />
+    </visual>
+    <visual name="forearm_1">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="assets/forearm_1.obj" scale="1 1 1" />
+      </geometry>
+      <material name="linkgray" />
+    </visual>
+    <visual name="forearm_2">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="assets/forearm_2.obj" scale="1 1 1" />
+      </geometry>
+      <material name="black" />
+    </visual>
+    <visual name="forearm_3">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="assets/forearm_3.obj" scale="1 1 1" />
+      </geometry>
+      <material name="jointgray" />
+    </visual>
+    <collision name="forearm_link_collision_1">
+      <origin xyz="0 0.08 0" rpy="1.5707963267948966 0 0" />
+      <geometry>
+        <cylinder radius="0.055" length="0.12" />
+      </geometry>
+    </collision>
+    <collision name="forearm_link_collision_1_a">
+      <origin xyz="0 0.14 0" rpy="0 0 0" />
+      <geometry>
+        <sphere radius="0.055" />
+      </geometry>
+    </collision>
+    <collision name="forearm_link_collision_1_b">
+      <origin xyz="0 0.02 0" rpy="0 0 0" />
+      <geometry>
+        <sphere radius="0.055" />
+      </geometry>
+    </collision>
+    <collision name="forearm_link_collision_2">
+      <origin xyz="0 0 0.2" rpy="0 0 0" />
+      <geometry>
+        <cylinder radius="0.038" length="0.38" />
+      </geometry>
+    </collision>
+    <collision name="forearm_link_collision_2_a">
+      <origin xyz="0 0 0.01" rpy="0 0 0" />
+      <geometry>
+        <sphere radius="0.038" />
+      </geometry>
+    </collision>
+    <collision name="forearm_link_collision_2_b">
+      <origin xyz="0 0 0.39" rpy="0 0 0" />
+      <geometry>
+        <sphere radius="0.038" />
+      </geometry>
+    </collision>
+  </link>
+  <joint name="elbow_joint" type="revolute">
+    <parent link="upper_arm_link" />
+    <child link="forearm_link" />
+    <origin xyz="0 -0.131 0.425" rpy="0 0 0" />
+    <axis xyz="0 1 0" />
+    <limit lower="-3.1415" upper="3.1415" effort="150" velocity="3.141592653589793" />
+  </joint>
+  <link name="wrist_1_link">
+    <inertial>
+      <origin xyz="0 0.127 0" rpy="0 0 0" />
+      <mass value="1.219" />
+      <inertia ixx="0.0025599" ixy="0" ixz="0" iyy="0.0025599" iyz="0" izz="0.0021942" />
+    </inertial>
+    <visual name="wrist1_0">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="assets/wrist1_0.obj" scale="1 1 1" />
+      </geometry>
+      <material name="black" />
+    </visual>
+    <visual name="wrist1_1">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="assets/wrist1_1.obj" scale="1 1 1" />
+      </geometry>
+      <material name="urblue" />
+    </visual>
+    <visual name="wrist1_2">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="assets/wrist1_2.obj" scale="1 1 1" />
+      </geometry>
+      <material name="jointgray" />
+    </visual>
+    <collision name="wrist_1_link_collision_1">
+      <origin xyz="0 0.05 0" rpy="1.5707963267948966 0 0" />
+      <geometry>
+        <cylinder radius="0.04" length="0.14" />
+      </geometry>
+    </collision>
+    <collision name="wrist_1_link_collision_1_a">
+      <origin xyz="0 0.12 0" rpy="0 0 0" />
+      <geometry>
+        <sphere radius="0.04" />
+      </geometry>
+    </collision>
+    <collision name="wrist_1_link_collision_1_b">
+      <origin xyz="0 -0.02 0" rpy="0 0 0" />
+      <geometry>
+        <sphere radius="0.04" />
+      </geometry>
+    </collision>
+  </link>
+  <joint name="wrist_1_joint" type="revolute">
+    <parent link="forearm_link" />
+    <child link="wrist_1_link" />
+    <origin xyz="0 0 0.392" rpy="0 1.5707963267948966 0" />
+    <axis xyz="0 1 0" />
+    <limit lower="-6.28319" upper="6.28319" effort="28" velocity="3.141592653589793" />
+  </joint>
+  <link name="wrist_2_link">
+    <inertial>
+      <origin xyz="0 0 0.1" rpy="0 0 0" />
+      <mass value="1.219" />
+      <inertia ixx="0.0025599" ixy="0" ixz="0" iyy="0.0025599" iyz="0" izz="0.0021942" />
+    </inertial>
+    <visual name="wrist2_0">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="assets/wrist2_0.obj" scale="1 1 1" />
+      </geometry>
+      <material name="black" />
+    </visual>
+    <visual name="wrist2_1">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="assets/wrist2_1.obj" scale="1 1 1" />
+      </geometry>
+      <material name="urblue" />
+    </visual>
+    <visual name="wrist2_2">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="assets/wrist2_2.obj" scale="1 1 1" />
+      </geometry>
+      <material name="jointgray" />
+    </visual>
+    <collision name="wrist_2_link_collision_1">
+      <origin xyz="0 0 0.04" rpy="0 0 0" />
+      <geometry>
+        <cylinder radius="0.04" length="0.12" />
+      </geometry>
+    </collision>
+    <collision name="wrist_2_link_collision_1_a">
+      <origin xyz="0 0 -0.02" rpy="0 0 0" />
+      <geometry>
+        <sphere radius="0.04" />
+      </geometry>
+    </collision>
+    <collision name="wrist_2_link_collision_1_b">
+      <origin xyz="0 0 0.1" rpy="0 0 0" />
+      <geometry>
+        <sphere radius="0.04" />
+      </geometry>
+    </collision>
+    <collision name="wrist_2_link_collision_2">
+      <origin xyz="0 0.02 0.1" rpy="1.5707963267948966 0 0" />
+      <geometry>
+        <cylinder radius="0.04" length="0.08" />
+      </geometry>
+    </collision>
+    <collision name="wrist_2_link_collision_2_a">
+      <origin xyz="0 0.06 0.1" rpy="0 0 0" />
+      <geometry>
+        <sphere radius="0.04" />
+      </geometry>
+    </collision>
+    <collision name="wrist_2_link_collision_2_b">
+      <origin xyz="0 -0.02 0.1" rpy="0 0 0" />
+      <geometry>
+        <sphere radius="0.04" />
+      </geometry>
+    </collision>
+  </link>
+  <joint name="wrist_2_joint" type="revolute">
+    <parent link="wrist_1_link" />
+    <child link="wrist_2_link" />
+    <origin xyz="0 0.127 0" rpy="0 0 0" />
+    <axis xyz="0 0 1" />
+    <limit lower="-6.28319" upper="6.28319" effort="28" velocity="3.141592653589793" />
+  </joint>
+  <link name="wrist_3_link">
+    <inertial>
+      <origin xyz="0 0.0771683 0" rpy="0 0 0" />
+      <mass value="0.1889" />
+      <inertia ixx="9.90863e-05" ixy="0" ixz="0" iyy="0.000132134" iyz="0" izz="9.90863e-05" />
+    </inertial>
+    <visual name="wrist3">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="assets/wrist3.obj" scale="1 1 1" />
+      </geometry>
+      <material name="linkgray" />
+    </visual>
+    <collision name="wrist_3_link_collision_1">
+      <origin xyz="0 0.08 0" rpy="1.5707963267948966 0 0" />
+      <geometry>
+        <cylinder radius="0.04" length="0.04" />
+      </geometry>
+    </collision>
+  </link>
+  <joint name="wrist_3_joint" type="revolute">
+    <parent link="wrist_2_link" />
+    <child link="wrist_3_link" />
+    <origin xyz="0 0 0.1" rpy="0 0 0" />
+    <axis xyz="0 1 0" />
+    <limit lower="-6.28319" upper="6.28319" effort="28" velocity="3.141592653589793" />
+  </joint>
+  <link name="attachment_site" />
+  <joint name="wrist_3_link_to_attachment_site" type="fixed">
+    <parent link="wrist_3_link" />
+    <child link="attachment_site" />
+    <origin xyz="0 0.1 0" rpy="-1.570796326795 0 0" />
+  </joint>
+  <link name="ctag2f90d">
+    <!-- 末端整体负载采用 UR 控制器的配置值，质心相对法兰安装面，惯量绕质心。 -->
+    <inertial>
+      <origin xyz="0.008 -0.005 0.046" rpy="0 0 0" />
+      <mass value="1.12" />
+      <inertia ixx="0.001859" ixy="0" ixz="0" iyy="0.001859" iyz="0" izz="0.001859" />
+    </inertial>
+    <visual name="tool_d435i">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="assets/ctag2f90d/d435i.stl" scale="1 1 1" />
+      </geometry>
+      <material name="d435i_housing" />
+    </visual>
+    <visual name="tool_d435i_mount">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="assets/ctag2f90d/d435i_mount.stl" scale="1 1 1" />
+      </geometry>
+      <material name="camera_bracket" />
+    </visual>
+    <visual name="tool_flange_pair">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="assets/ctag2f90d/flange_pair.stl" scale="1 1 1" />
+      </geometry>
+      <material name="flange_metal" />
+    </visual>
+    <visual name="tool_gripper_open">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="assets/ctag2f90d/gripper_open.stl" scale="1 1 1" />
+      </geometry>
+      <material name="gripper_body" />
+    </visual>
+    <!-- 每个碰撞胶囊由一个圆柱和两端的球体组成。 -->
+    <collision name="tool_col_housing">
+      <origin xyz="0 0 0.056" rpy="0 0 0" />
+      <geometry>
+        <cylinder radius="0.0415" length="0.094" />
+      </geometry>
+    </collision>
+    <collision name="tool_col_housing_a">
+      <origin xyz="0 0 0.009" rpy="0 0 0" />
+      <geometry>
+        <sphere radius="0.0415" />
+      </geometry>
+    </collision>
+    <collision name="tool_col_housing_b">
+      <origin xyz="0 0 0.103" rpy="0 0 0" />
+      <geometry>
+        <sphere radius="0.0415" />
+      </geometry>
+    </collision>
+    <collision name="tool_col_camera">
+      <origin xyz="0 -0.0675 0.0155" rpy="0 1.570796326795 0" />
+      <geometry>
+        <cylinder radius="0.0185" length="0.08" />
+      </geometry>
+    </collision>
+    <collision name="tool_col_camera_a">
+      <origin xyz="-0.04 -0.0675 0.0155" rpy="0 0 0" />
+      <geometry>
+        <sphere radius="0.0185" />
+      </geometry>
+    </collision>
+    <collision name="tool_col_camera_b">
+      <origin xyz="0.04 -0.0675 0.0155" rpy="0 0 0" />
+      <geometry>
+        <sphere radius="0.0185" />
+      </geometry>
+    </collision>
+    <collision name="tool_col_mount_1">
+      <origin xyz="-0.025 -0.04 0.0015" rpy="0 1.570796326795 -1.570796326795" />
+      <geometry>
+        <cylinder radius="0.0152" length="0.07" />
+      </geometry>
+    </collision>
+    <collision name="tool_col_mount_1_a">
+      <origin xyz="-0.025 -0.005 0.0015" rpy="0 0 0" />
+      <geometry>
+        <sphere radius="0.0152" />
+      </geometry>
+    </collision>
+    <collision name="tool_col_mount_1_b">
+      <origin xyz="-0.025 -0.075 0.0015" rpy="0 0 0" />
+      <geometry>
+        <sphere radius="0.0152" />
+      </geometry>
+    </collision>
+    <collision name="tool_col_mount_2">
+      <origin xyz="0 -0.04 0.0015" rpy="0 1.570796326795 -1.570796326795" />
+      <geometry>
+        <cylinder radius="0.0152" length="0.07" />
+      </geometry>
+    </collision>
+    <collision name="tool_col_mount_2_a">
+      <origin xyz="0 -0.005 0.0015" rpy="0 0 0" />
+      <geometry>
+        <sphere radius="0.0152" />
+      </geometry>
+    </collision>
+    <collision name="tool_col_mount_2_b">
+      <origin xyz="0 -0.075 0.0015" rpy="0 0 0" />
+      <geometry>
+        <sphere radius="0.0152" />
+      </geometry>
+    </collision>
+    <collision name="tool_col_mount_3">
+      <origin xyz="0.025 -0.04 0.0015" rpy="0 1.570796326795 -1.570796326795" />
+      <geometry>
+        <cylinder radius="0.0152" length="0.07" />
+      </geometry>
+    </collision>
+    <collision name="tool_col_mount_3_a">
+      <origin xyz="0.025 -0.005 0.0015" rpy="0 0 0" />
+      <geometry>
+        <sphere radius="0.0152" />
+      </geometry>
+    </collision>
+    <collision name="tool_col_mount_3_b">
+      <origin xyz="0.025 -0.075 0.0015" rpy="0 0 0" />
+      <geometry>
+        <sphere radius="0.0152" />
+      </geometry>
+    </collision>
+    <collision name="tool_col_open_outer_neg">
+      <origin xyz="-0.05025 0 0.11875" rpy="0 0.8238407534186 3.14159265359" />
+      <geometry>
+        <cylinder radius="0.0135" length="0.05519510847892" />
+      </geometry>
+    </collision>
+    <collision name="tool_col_open_outer_neg_a">
+      <origin xyz="-0.03 0 0.1" rpy="0 0 0" />
+      <geometry>
+        <sphere radius="0.0135" />
+      </geometry>
+    </collision>
+    <collision name="tool_col_open_outer_neg_b">
+      <origin xyz="-0.0705 0 0.1375" rpy="0 0 0" />
+      <geometry>
+        <sphere radius="0.0135" />
+      </geometry>
+    </collision>
+    <collision name="tool_col_open_inner_neg">
+      <origin xyz="-0.0362 0 0.13525" rpy="0 0.8226081947567 3.14159265359" />
+      <geometry>
+        <cylinder radius="0.0135" length="0.05512177428204" />
+      </geometry>
+    </collision>
+    <collision name="tool_col_open_inner_neg_a">
+      <origin xyz="-0.016 0 0.1165" rpy="0 0 0" />
+      <geometry>
+        <sphere radius="0.0135" />
+      </geometry>
+    </collision>
+    <collision name="tool_col_open_inner_neg_b">
+      <origin xyz="-0.0564 0 0.154" rpy="0 0 0" />
+      <geometry>
+        <sphere radius="0.0135" />
+      </geometry>
+    </collision>
+    <collision name="tool_col_open_pad_neg">
+      <origin xyz="-0.0494 0 0.1715" rpy="0 0 0" />
+      <geometry>
+        <cylinder radius="0.0148" length="0.039" />
+      </geometry>
+    </collision>
+    <collision name="tool_col_open_pad_neg_a">
+      <origin xyz="-0.0494 0 0.152" rpy="0 0 0" />
+      <geometry>
+        <sphere radius="0.0148" />
+      </geometry>
+    </collision>
+    <collision name="tool_col_open_pad_neg_b">
+      <origin xyz="-0.0494 0 0.191" rpy="0 0 0" />
+      <geometry>
+        <sphere radius="0.0148" />
+      </geometry>
+    </collision>
+    <collision name="tool_col_closed_link_neg">
+      <origin xyz="-0.021 0 0.138" rpy="0 0.07796663383154 0" />
+      <geometry>
+        <cylinder radius="0.0165" length="0.06419501538282" />
+      </geometry>
+    </collision>
+    <collision name="tool_col_closed_link_neg_a">
+      <origin xyz="-0.0235 0 0.106" rpy="0 0 0" />
+      <geometry>
+        <sphere radius="0.0165" />
+      </geometry>
+    </collision>
+    <collision name="tool_col_closed_link_neg_b">
+      <origin xyz="-0.0185 0 0.17" rpy="0 0 0" />
+      <geometry>
+        <sphere radius="0.0165" />
+      </geometry>
+    </collision>
+    <collision name="tool_col_open_outer_pos">
+      <origin xyz="0.05025 0 0.11875" rpy="0 0.8238407534186 0" />
+      <geometry>
+        <cylinder radius="0.0135" length="0.05519510847892" />
+      </geometry>
+    </collision>
+    <collision name="tool_col_open_outer_pos_a">
+      <origin xyz="0.03 0 0.1" rpy="0 0 0" />
+      <geometry>
+        <sphere radius="0.0135" />
+      </geometry>
+    </collision>
+    <collision name="tool_col_open_outer_pos_b">
+      <origin xyz="0.0705 0 0.1375" rpy="0 0 0" />
+      <geometry>
+        <sphere radius="0.0135" />
+      </geometry>
+    </collision>
+    <collision name="tool_col_open_inner_pos">
+      <origin xyz="0.0362 0 0.13525" rpy="0 0.8226081947567 0" />
+      <geometry>
+        <cylinder radius="0.0135" length="0.05512177428204" />
+      </geometry>
+    </collision>
+    <collision name="tool_col_open_inner_pos_a">
+      <origin xyz="0.016 0 0.1165" rpy="0 0 0" />
+      <geometry>
+        <sphere radius="0.0135" />
+      </geometry>
+    </collision>
+    <collision name="tool_col_open_inner_pos_b">
+      <origin xyz="0.0564 0 0.154" rpy="0 0 0" />
+      <geometry>
+        <sphere radius="0.0135" />
+      </geometry>
+    </collision>
+    <collision name="tool_col_open_pad_pos">
+      <origin xyz="0.0494 0 0.1715" rpy="0 0 0" />
+      <geometry>
+        <cylinder radius="0.0148" length="0.039" />
+      </geometry>
+    </collision>
+    <collision name="tool_col_open_pad_pos_a">
+      <origin xyz="0.0494 0 0.152" rpy="0 0 0" />
+      <geometry>
+        <sphere radius="0.0148" />
+      </geometry>
+    </collision>
+    <collision name="tool_col_open_pad_pos_b">
+      <origin xyz="0.0494 0 0.191" rpy="0 0 0" />
+      <geometry>
+        <sphere radius="0.0148" />
+      </geometry>
+    </collision>
+    <collision name="tool_col_closed_link_pos">
+      <origin xyz="0.021 0 0.138" rpy="0 0.07796663383154 3.14159265359" />
+      <geometry>
+        <cylinder radius="0.0165" length="0.06419501538282" />
+      </geometry>
+    </collision>
+    <collision name="tool_col_closed_link_pos_a">
+      <origin xyz="0.0235 0 0.106" rpy="0 0 0" />
+      <geometry>
+        <sphere radius="0.0165" />
+      </geometry>
+    </collision>
+    <collision name="tool_col_closed_link_pos_b">
+      <origin xyz="0.0185 0 0.17" rpy="0 0 0" />
+      <geometry>
+        <sphere radius="0.0165" />
+      </geometry>
+    </collision>
+    <collision name="tool_col_closed_pad">
+      <origin xyz="0 0 0.185" rpy="0 0 0" />
+      <geometry>
+        <cylinder radius="0.0167" length="0.044" />
+      </geometry>
+    </collision>
+    <collision name="tool_col_closed_pad_a">
+      <origin xyz="0 0 0.163" rpy="0 0 0" />
+      <geometry>
+        <sphere radius="0.0167" />
+      </geometry>
+    </collision>
+    <collision name="tool_col_closed_pad_b">
+      <origin xyz="0 0 0.207" rpy="0 0 0" />
+      <geometry>
+        <sphere radius="0.0167" />
+      </geometry>
+    </collision>
+  </link>
+  <joint name="wrist_3_link_to_ctag2f90d" type="fixed">
+    <parent link="wrist_3_link" />
+    <child link="ctag2f90d" />
+    <origin xyz="0 0.0989 0" rpy="-1.570796326795 0 0" />
+  </joint>
+  <link name="tcp_pad_center" />
+  <joint name="ctag2f90d_to_tcp_pad_center" type="fixed">
+    <parent link="ctag2f90d" />
+    <child link="tcp_pad_center" />
+    <origin xyz="0 0 0.198200837" rpy="0 0 0" />
+  </joint>
+</robot>
