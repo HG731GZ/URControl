@@ -125,7 +125,9 @@ flowchart LR
 
 <a id="model-provenance"></a>
 
-随仓库附带的 UR5e MJCF 模型说明保留在[模型 README](../UR_Utils/universal_robots_ur5e/README.md)，授权保留在[模型 LICENSE](../UR_Utils/universal_robots_ur5e/LICENSE)。原模型 CHANGELOG 只有一条记录：**2022-09-07，首次发布**，现合并至本节；不据此推断本项目后续控制代码的版本。
+随仓库附带的 UR5e URDF 和 MJCF 模型说明保留在[模型 README](../UR_Utils/universal_robots_ur5e/README.md)，授权保留在[模型 LICENSE](../UR_Utils/universal_robots_ur5e/LICENSE)。原模型 CHANGELOG 只有一条记录：**2022-09-07，首次发布**，现合并至本节；不据此推断本项目后续控制代码的版本。
+
+2026-12-21 更新为 UR5e、CTAG2F90D 和 D435i 总成，闭合与张开 90 mm 两种姿态分别提供 URDF、MJCF 和带地面的场景。新网格已在法兰坐标系下装配，替换下述旧版分件和安装变换。主界面及遥操作窗口仍默认显示闭合模型，保持原法兰 TCP。通过 RTDE 只读取得 1.12 kg 负载、质心及惯量，已同步到四份模型。OpenGL 采用随视角移动的光源，便于观察深色夹指。
 
 2026-12-04 已将用户提供的 CTAG2F90D 夹钳合并到 `universal_robots_ur5e/ur5e.xml`，11 个 STL 迁入 `assets/ctag2f90d/`，删除原 `UR5e/` 中 20 个重复 OBJ 及独立仿真 XML。夹钳采用固定闭合外观，保持六轴模型接口；根节点沿 `wrist_3_link` 的 +Y 从 0.12 m 调整为 0.1129 m，使底座后安装面贴合现有法兰网格。根据用户实机观察，再绕法兰轴 +90° 修正夹钳朝向，根节点四元数为 `0.5 -0.5 0.5 0.5`。实际及目标模型均已完成原生 OpenGL 离线预览，Pinocchio 加载和两个 MuJoCo XML 编译成功；本次没有由助手执行的设备联调、回归测试或哈希计算。
 
