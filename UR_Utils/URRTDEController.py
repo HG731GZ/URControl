@@ -394,6 +394,42 @@ class URRTDEController:
     def get_impedance_status(self):
         return idle_impedance_status() if self._impedance is None else self._impedance.get_status()
 
+    @property
+    def ordinary_connected(self) -> bool:
+        """普通控制通道在阻抗接管时释放，独立的 RTDE 接收通道仍保留。"""
+        return self._ordinary_connected
+
+    @_ordinary_motion
+    def restore_after_impedance(self, cancelled) -> bool:
+        """阻抗确认停止后只恢复普通脚本，不启动运动线程或重发目标。"""
+        if self._is_shutdown or not self.get_impedance_status()['stopped_confirmed']:
+            raise RuntimeError("控制器已关闭或阻抗停止尚未确认")
+        # 自然结束时也要等子进程退出，释放阻抗脚本占用的寄存器。
+        self._impedance.close()
+        cfg = self._impedance.parameters
+        receiver = self.rtde_r
+        timestamp = receiver.getTimestamp()
+        deadline = time.monotonic() + cfg["FEEDBACK_TIMEOUT_S"]
+        while receiver.getTimestamp() <= timestamp:
+            if cancelled():
+                return False
+            if time.monotonic() >= deadline:
+                raise TimeoutError("恢复前未收到新的 RTDE 状态")
+            time.sleep(self.dt)
+        if receiver.getRobotMode() != 7 or receiver.getSafetyMode() not in (1, 2):
+            raise RuntimeError("机器人当前不可运行")
+        if receiver.getRuntimeState() != 1:
+            raise RuntimeError("机器人程序未处于停止状态")
+        if max(map(abs, receiver.getActualQd())) > cfg["STATIONARY_QD_RAD_S"]:
+            raise RuntimeError("机械臂未停稳")
+        if cancelled():
+            return False
+        self._restore_ordinary_connection()
+        with self._rtde_c_lock:
+            if not self.rtde_c.isProgramRunning():
+                raise RuntimeError("普通 RTDE 控制脚本未运行")
+        return True
+
 
     def stop(self, stop_script: bool = False) -> None:
         """停止当前执行后端；自定义程序只通过专用配方请求停止。"""
@@ -1576,7 +1612,7 @@ class URRTDEController:
             raise RuntimeError("轨迹仍占有控制权，请先停止并等待确认")
 
     def _restore_ordinary_connection(self) -> None:
-        """下一次显式普通运动才重新申请寄存器并上传原控制脚本。"""
+        """重新申请普通控制寄存器并上传控制脚本，不启动运动。"""
         self._require_ordinary_motion()
         if not self._ordinary_connected:
             with self._rtde_c_lock:

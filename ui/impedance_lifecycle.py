@@ -21,11 +21,14 @@ class ImpedanceWorker(QtCore.QThread):
         self.operation = operation
         self.kwargs = kwargs or {}
         self.error = None
+        self.restored = False
 
     def run(self):
         try:
             if self.operation == 'start':
                 self.controller.start_impedance(**self.kwargs)
+            elif self.operation == 'restore':
+                self.restored = self.controller.restore_after_impedance(self.isInterruptionRequested)
             elif self.operation == 'sync':
                 self.controller.moveJ(self.kwargs['q'], speed=0.1, asynchronous=True)
             elif self.operation == 'sync_stop':
@@ -268,7 +271,16 @@ class ImpedanceIntegration:
     def _impedance_worker_finished(self):
         worker = self._impedance_worker
         self._impedance_worker = None
-        if worker.operation == 'sync':
+        if worker.operation == 'restore':
+            self.control_source = 'idle'
+            if worker.error:
+                self.append_message('普通 RTDE 恢复失败：' + worker.error)
+            elif worker.restored:
+                self.append_message('普通 RTDE 已恢复，运动保持停止')
+            else:
+                self.append_message('已取消恢复普通 RTDE')
+            self._after_impedance_stop()
+        elif worker.operation == 'sync':
             if worker.error or self._teleop_sync['phase'] == 'SYNC_STOPPING':
                 self._request_sync_stop(worker.error or self._teleop_sync['reason'])
             else:
@@ -304,6 +316,9 @@ class ImpedanceIntegration:
         self.refresh_impedance()
 
     def request_impedance_stop(self):
+        if self._impedance_worker is not None and self._impedance_worker.operation == 'restore':
+            self._impedance_worker.requestInterruption()
+            return
         if self._teleop_sync is not None:
             self._request_sync_stop('已请求停止定位')
             return
@@ -364,8 +379,15 @@ class ImpedanceIntegration:
             else:
                 self.append_message('阻抗' + message)
             if status['stopped_confirmed']:
-                self._after_impedance_stop()
-        owned = self.impedance_busy()
+                # 断开、换地址、下电及退出优先。恢复期间由工作线程继续占有执行权。
+                if self._impedance_after_stop is not None:
+                    self._after_impedance_stop()
+                elif (self.robot_ready and state is not None and not self._control_stop_failed
+                      and not self.rtde_controller.ordinary_connected):
+                    self.control_source = 'rtde_restore'
+                    self.append_message('阻抗已停止，正在恢复普通 RTDE')
+                    self._launch_impedance_worker('restore')
+        owned = self.impedance_busy() and self.control_source != 'rtde_restore'
         ready = not self._idle_reason(state)
         actual_q = state.q_actual if state else None
         actual_qd = state.qd_actual if state else None

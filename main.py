@@ -481,7 +481,14 @@ class MainWindow(TrajectoryIntegration, ImpedanceIntegration, QMainWindow):
         self.update_torque_subscription()
         self.update_buttons()
         mode = f'机器人模式 {state.robot_mode}' if state else '无实时状态'
-        ready = 'RTDE 就绪' if self.rtde_controller is not None else 'RTDE 未就绪'
+        if self.control_source == 'rtde_restore':
+            ready = '普通 RTDE 恢复中'
+        elif self.rtde_controller is None:
+            ready = 'RTDE 未就绪'
+        elif self.control_source == 'idle' and not self.rtde_controller.ordinary_program_running:
+            ready = '普通 RTDE 未运行'
+        else:
+            ready = 'RTDE 就绪'
         gripper_status = '夹爪在线' if self.get_gripper_feedback() is not None else '夹爪未连接/无反馈'
         feedback_error = self.udp_client.get_monitor_snapshot()['send_last_error']
         feedback_status = ' | 主端反馈发送失败，正在重试' if feedback_error is not None else ''
