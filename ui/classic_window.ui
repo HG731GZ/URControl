@@ -586,9 +586,9 @@ QPushButton:disabled { background: #d8dfe8; color: #8a95a5; border: 1px dashed #
          <property name="geometry">
           <rect>
            <x>10</x>
-           <y>30</y>
+           <y>26</y>
            <width>80</width>
-           <height>25</height>
+           <height>23</height>
           </rect>
          </property>
          <property name="readOnly">
@@ -599,9 +599,9 @@ QPushButton:disabled { background: #d8dfe8; color: #8a95a5; border: 1px dashed #
          <property name="geometry">
           <rect>
            <x>10</x>
-           <y>60</y>
+           <y>52</y>
            <width>80</width>
-           <height>25</height>
+           <height>23</height>
           </rect>
          </property>
          <property name="readOnly">
@@ -612,9 +612,9 @@ QPushButton:disabled { background: #d8dfe8; color: #8a95a5; border: 1px dashed #
          <property name="geometry">
           <rect>
            <x>10</x>
-           <y>90</y>
+           <y>78</y>
            <width>80</width>
-           <height>25</height>
+           <height>23</height>
           </rect>
          </property>
          <property name="readOnly">
@@ -625,9 +625,9 @@ QPushButton:disabled { background: #d8dfe8; color: #8a95a5; border: 1px dashed #
          <property name="geometry">
           <rect>
            <x>10</x>
-           <y>120</y>
+           <y>104</y>
            <width>80</width>
-           <height>25</height>
+           <height>23</height>
           </rect>
          </property>
          <property name="readOnly">
@@ -638,9 +638,9 @@ QPushButton:disabled { background: #d8dfe8; color: #8a95a5; border: 1px dashed #
          <property name="geometry">
           <rect>
            <x>10</x>
-           <y>150</y>
+           <y>130</y>
            <width>80</width>
-           <height>25</height>
+           <height>23</height>
           </rect>
          </property>
          <property name="readOnly">
@@ -651,9 +651,9 @@ QPushButton:disabled { background: #d8dfe8; color: #8a95a5; border: 1px dashed #
          <property name="geometry">
           <rect>
            <x>10</x>
-           <y>180</y>
+           <y>156</y>
            <width>80</width>
-           <height>25</height>
+           <height>23</height>
           </rect>
          </property>
          <property name="readOnly">
@@ -674,6 +674,25 @@ QPushButton:disabled { background: #d8dfe8; color: #8a95a5; border: 1px dashed #
          </property>
          <property name="text">
           <string>力矩</string>
+         </property>
+        </widget>
+        <widget class="QPushButton" name="pushButton_ZeroFT">
+         <property name="geometry">
+          <rect>
+           <x>5</x>
+           <y>182</y>
+           <width>90</width>
+           <height>25</height>
+          </rect>
+         </property>
+         <property name="enabled">
+          <bool>false</bool>
+         </property>
+         <property name="text">
+          <string>末端力置零</string>
+         </property>
+         <property name="toolTip">
+          <string>普通 RTDE 控制脚本就绪且机械臂停稳后可用。请确认末端无外部接触，当前 TCP 三轴力和三轴力矩将作为零点。关节力矩不受影响。</string>
          </property>
         </widget>
        </widget>

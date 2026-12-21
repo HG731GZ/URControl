@@ -52,6 +52,7 @@ class URRTDEController:
     9. get_joint_torques()：读取补偿后的关节力矩
     10. get_raw_joint_torques()：读取实际电流换算的未补偿关节力矩
     11. moveJ(q, speed, acceleration, asynchronous)：执行可中断的关节目标运动
+    12. zero_ft_sensor()：停稳后将内置传感器的 TCP 六维力和力矩置零
 
     pose 格式：
         [x, y, z, rx, ry, rz]
@@ -985,6 +986,24 @@ class URRTDEController:
     def get_actual_q(self) -> np.ndarray:
         """读取当前实际关节角，单位 rad。"""
         return np.asarray(self.rtde_r.getActualQ(), dtype=float)
+
+    @property
+    def ordinary_program_running(self) -> bool:
+        """界面只读接收通道的程序状态，避免刷新按钮时等待控制锁。"""
+        return self._ordinary_connected and self.rtde_r.getRuntimeState() == 2
+
+    @_ordinary_motion
+    def zero_ft_sensor(self) -> None:
+        """仅使用已运行的普通控制脚本，将当前末端六维测量作为零点。"""
+        if self.is_running() or self._direct_motion_kind is not None:
+            raise RuntimeError("请先停止运动并等待控制退出")
+        with self._rtde_c_lock:
+            if not self._ordinary_connected or not self.rtde_c.isProgramRunning():
+                raise RuntimeError("普通 RTDE 控制脚本未运行")
+            if not self.rtde_c.isSteady():
+                raise RuntimeError("控制器尚未确认机械臂停稳")
+            if not self.rtde_c.zeroFtSensor():
+                raise RuntimeError("UR 未确认末端力置零")
 
     @_ordinary_motion
     def get_joint_torques(self) -> np.ndarray:

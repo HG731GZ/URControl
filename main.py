@@ -169,6 +169,7 @@ class MainWindow(TrajectoryIntegration, ImpedanceIntegration, QMainWindow):
             ('Shutdown', self.on_power_off), ('Stop', self.on_stop_control),
             ('URScriptMoveJ', self.on_move_joint), ('RTDEUDP', self.on_start_udp),
             ('StopRTDE', self.on_stop_control), ('HOME', self.on_home),
+            ('ZeroFT', self.on_zero_ft_sensor),
             ('UDPSync', self.on_sync_udp), ('Collect', self.on_collect),
             ('Impedance', self.on_impedance), ('TeleopImpedance', self.on_teleop_impedance), ('Telemetry', self.on_telemetry),
         ):
@@ -376,6 +377,26 @@ class MainWindow(TrajectoryIntegration, ImpedanceIntegration, QMainWindow):
     def get_gripper_feedback(self):
         return None if self.gripper is None else self.gripper.get_feedback()
 
+    def can_zero_ft_sensor(self):
+        """刷新按钮和点击时均取最新反馈，避免使用运动开始前的静止状态。"""
+        state = self.get_robot_snapshot()
+        if self._connecting_robot or self._idle_reason(state) or self.servo_trajectory_busy():
+            return False
+        return (state.robot_mode == ROBOT_MODE_RUNNING and state.safety_mode in (1, 2)
+                and max(map(abs, state.qd_actual)) <= STATIONARY_MAX_QD_RAD_S
+                and self.rtde_controller.ordinary_program_running)
+
+    def on_zero_ft_sensor(self):
+        try:
+            if not self.can_zero_ft_sensor():
+                self.append_message('未置零：请确认普通 RTDE 就绪、控制空闲且机械臂已停稳')
+                return
+            self.rtde_controller.zero_ft_sensor()
+        except (RuntimeError, OSError, RTDEException) as exc:
+            self.append_message(f'末端力置零失败：{exc}')
+            return
+        self.append_message('TCP 三轴力和三轴力矩已置零，关节力矩不变')
+
     def can_move_gripper(self):
         """手动开合只在夹钳在线、控制空闲且无待确认停止时开放。"""
         return (self.connected_ip is not None and not self._connecting_robot
@@ -476,6 +497,7 @@ class MainWindow(TrajectoryIntegration, ImpedanceIntegration, QMainWindow):
         ready = connected and self.robot_ready
         rtde_ready = ready and self.rtde_controller is not None
         idle = self.control_source == 'idle' and not self.impedance_busy()
+        self.pushButton_ZeroFT.setEnabled(self.can_zero_ft_sensor())
         gripper_ready = self.can_move_gripper()
         self.pushButton_ClampClose.setEnabled(gripper_ready)
         self.pushButton_ClampOpen.setEnabled(gripper_ready)
