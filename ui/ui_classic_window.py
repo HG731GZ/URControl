@@ -661,7 +661,7 @@ class Ui_MainWindow(object):
         self.checkBox_FTSwitch.setToolTip(_translate("MainWindow", "勾选后显示所选来源的六轴关节力矩；取消勾选显示 TCP 广义力。"))
         self.checkBox_FTSwitch.setText(_translate("MainWindow", "力矩"))
         self.pushButton_ZeroFT.setText(_translate("MainWindow", "末端力置零"))
-        self.pushButton_ZeroFT.setToolTip(_translate("MainWindow", "普通 RTDE 控制脚本就绪且机械臂停稳后可用。请确认末端无外部接触，当前 TCP 三轴力和三轴力矩将作为零点。关节力矩不受影响。"))
+        self.pushButton_ZeroFT.setToolTip(_translate("MainWindow", "请确认末端无外部接触。点击后将当前 TCP 三轴力和三轴力矩作为零点，关节力矩不受影响。"))
         self.groupBox_TControl.setTitle(_translate("MainWindow", "末端空间控制"))
         self.pushButton_TDown3.setText(_translate("MainWindow", "Z-"))
         self.pushButton_TUp1.setText(_translate("MainWindow", "X+"))

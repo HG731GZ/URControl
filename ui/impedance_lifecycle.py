@@ -274,11 +274,15 @@ class ImpedanceIntegration:
         if worker.operation == 'restore':
             self.control_source = 'idle'
             if worker.error:
-                self.append_message('普通 RTDE 恢复失败：' + worker.error)
+                result = '普通 RTDE 恢复失败：' + worker.error
             elif worker.restored:
-                self.append_message('普通 RTDE 已恢复，运动保持停止')
+                result = '普通 RTDE 已恢复，运动保持停止'
             else:
-                self.append_message('已取消恢复普通 RTDE')
+                result = '已取消恢复普通 RTDE'
+            self.append_message(result)
+            if self._impedance_runs and self._impedance_runs[-1].get('run_id') == worker.kwargs['run_id']:
+                self._impedance_runs[-1]['rtde_restore'] = result
+                self.collector.update_metadata({'impedance_runs': self._impedance_runs})
             self._after_impedance_stop()
         elif worker.operation == 'sync':
             if worker.error or self._teleop_sync['phase'] == 'SYNC_STOPPING':
@@ -300,24 +304,27 @@ class ImpedanceIntegration:
                                                 result=sync['reason']))
                 self.collector.update_metadata({'impedance_runs': self._impedance_runs})
                 self._after_impedance_stop()
-        else:
+        elif worker.operation == 'start':
             if worker.error:
                 self._start_failed(self._impedance_origin, worker.error)
-            if worker.operation == 'start':
-                backend = self.rtde_controller._impedance
-                if backend is not None:
-                    status = backend.get_status()
-                    self._impedance_runs.append(dict(run_id=backend.run_id, parameters=backend.parameters,
-                                                    parameter_revision=self.impedance_parameters.effective_revision,
-                                                    source=backend.reference_source, origin=self._impedance_origin,
-                                                    log_directory=status.get('log_directory')))
-                    self.collector.update_metadata({'impedance_runs': self._impedance_runs})
+            backend = self.rtde_controller._impedance
+            if backend is not None:
+                status = backend.get_status()
+                self._impedance_runs.append(dict(run_id=backend.run_id, parameters=backend.parameters,
+                                                parameter_revision=self.impedance_parameters.effective_revision,
+                                                source=backend.reference_source, origin=self._impedance_origin,
+                                                log_directory=status.get('log_directory')))
+                self.collector.update_metadata({'impedance_runs': self._impedance_runs})
+        elif worker.error:
+            self.append_message('阻抗停止收尾异常：' + worker.error)
         worker.deleteLater()
         self.refresh_impedance()
 
     def request_impedance_stop(self):
         if self._impedance_worker is not None and self._impedance_worker.operation == 'restore':
-            self._impedance_worker.requestInterruption()
+            # 重复点击停止不应取消已经停稳后的通道恢复。
+            if self._impedance_after_stop is not None:
+                self._impedance_worker.requestInterruption()
             return
         if self._teleop_sync is not None:
             self._request_sync_stop('已请求停止定位')
@@ -365,7 +372,11 @@ class ImpedanceIntegration:
                 self.append_message('阻抗：' + status['phase'] + '：' + error)
         if self._teleop_sync is not None:
             self._refresh_sync(snapshot, state)
-        if self._impedance_owned and not status['active'] and self._impedance_worker is None:
+        if self._impedance_owned and status['cleanup_pending']:
+            if self.control_source != 'impedance_cleanup':
+                self.control_source = 'impedance_cleanup'
+                self.append_message('机械臂已停止，等待阻抗进程退出和 UDP 通信收尾')
+        elif self._impedance_owned and not status['active'] and self._impedance_worker is None:
             self._impedance_owned = False
             self.control_source = 'idle'
             if self._impedance_origin == 'no_load':
@@ -386,7 +397,7 @@ class ImpedanceIntegration:
                       and not self.rtde_controller.ordinary_connected):
                     self.control_source = 'rtde_restore'
                     self.append_message('阻抗已停止，正在恢复普通 RTDE')
-                    self._launch_impedance_worker('restore')
+                    self._launch_impedance_worker('restore', {'run_id': status['run_id']})
         owned = self.impedance_busy() and self.control_source != 'rtde_restore'
         ready = not self._idle_reason(state)
         actual_q = state.q_actual if state else None

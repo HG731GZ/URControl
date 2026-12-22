@@ -692,7 +692,7 @@ QPushButton:disabled { background: #d8dfe8; color: #8a95a5; border: 1px dashed #
           <string>末端力置零</string>
          </property>
          <property name="toolTip">
-          <string>普通 RTDE 控制脚本就绪且机械臂停稳后可用。请确认末端无外部接触，当前 TCP 三轴力和三轴力矩将作为零点。关节力矩不受影响。</string>
+          <string>请确认末端无外部接触。点击后将当前 TCP 三轴力和三轴力矩作为零点，关节力矩不受影响。</string>
          </property>
         </widget>
        </widget>

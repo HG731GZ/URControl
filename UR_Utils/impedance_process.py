@@ -3,6 +3,7 @@
 from dataclasses import replace
 from copy import deepcopy
 from datetime import datetime
+from multiprocessing.connection import wait
 from pathlib import Path
 import multiprocessing as mp
 import threading
@@ -193,7 +194,7 @@ class ImpedanceProcess:
             daemon=True,
         )
         self._bridge = None
-        self._bridge_stop = threading.Event()
+        self._process_exited = threading.Event()
         self._stop_deadline = None
         self._stop_reason = None
         self._reference_publisher = ReferencePublisher(
@@ -220,12 +221,13 @@ class ImpedanceProcess:
             self._sequence, value = self._status_slot.read(self._sequence)
             if value is not None:
                 self._status.update(value)
-            if (
-                self._process.pid
-                and not self._process.is_alive()
-                and self._status["active"]
-            ):
+            if self._status["active"] and self._process_exited.is_set():
                 self._status.update(phase="STOP_UNCONFIRMED", running=False)
+            # 机器人停止确认和本机进程退出是两个时刻，终态先到时仍保留执行权。
+            self._status["cleanup_pending"] = (
+                not self._status["active"] and self._process.pid is not None
+                and (not self._process_exited.is_set() or self._communication_attached)
+            )
             if self._stop_reason and not self._status.get("last_error"):
                 self._status["last_error"] = self._stop_reason
             if self._communication_error:
@@ -243,7 +245,7 @@ class ImpedanceProcess:
             bundle = self._latest_torque
         if bundle is None:
             return dict(standard=None, measured=None, command=None, acceleration=None, applied=None)
-        running = not self._event.is_set() and self._process.is_alive()
+        running = not self._event.is_set() and not self._process_exited.is_set()
         now = time.monotonic()
         return {kind: sample if kind == "applied" or (running and sample is not None and
                 now - sample["received_monotonic_s"] <= self.parameters["FEEDBACK_TIMEOUT_S"]) else None
@@ -270,16 +272,17 @@ class ImpedanceProcess:
         self._bridge.start()
 
     def _bridge_loop(self):
+        """只有桥接线程回收子进程，避免其他线程的 is_alive 与 join 争用退出状态。"""
         try:
-            while not self._bridge_stop.wait(0.02):
+            while not wait([self._process.sentinel], timeout=0.02):
                 self._lease.value = time.monotonic()
                 if self._external_event is not None and self._external_event.is_set():
                     self.request_stop()
                 self.get_status()
-                if not self._process.is_alive():
-                    if self._communication is not None:
-                        self._communication.request_stop(self.run_id)
-                    break
+            self._process.join()
+            self._process_exited.set()
+            if self._communication is not None:
+                self._communication.request_stop(self.run_id)
         finally:
             self._finish_communication()
 
@@ -324,7 +327,7 @@ class ImpedanceProcess:
     def stop(self):
         self.request_stop()
         while self.active and time.monotonic() < self._stop_deadline:
-            if self._process.pid and not self._process.is_alive():
+            if self._process_exited.is_set():
                 break
             time.sleep(0.01)
         if self.active:
@@ -359,11 +362,9 @@ class ImpedanceProcess:
     def close(self):
         if self.active:
             raise RuntimeError("停止未确认，不能释放阻抗执行权")
-        self._bridge_stop.set()
-        if self._bridge:
-            self._bridge.join()
-        if self._process.pid:
-            self._process.join(4)
-            if self._process.is_alive():
+        if self._bridge is not None:
+            if not self._process_exited.wait(self.parameters["STOP_TIMEOUT_S"]):
                 raise RuntimeError("阻抗进程尚未退出，不能复用通信共享内存")
-        self._finish_communication()
+            self._bridge.join()
+        else:
+            self._finish_communication()

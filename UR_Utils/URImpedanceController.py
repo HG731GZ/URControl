@@ -22,6 +22,7 @@ def idle_impedance_status():
         phase="IDLE",
         running=False,
         stopped_confirmed=True,
+        cleanup_pending=False,
         last_error=None,
         sample=None,
         q_source=None,

@@ -66,6 +66,7 @@ class MainWindow(TrajectoryIntegration, ImpedanceIntegration, QMainWindow):
         self._ui = Ui_MainWindow()
         self._ui.setupUi(self)
         vars(self).update(vars(self._ui))
+        self._zero_ft_tip = self.pushButton_ZeroFT.toolTip()
         self.robot_ip = UR_REAL_IP
         self.connected_ip = None
         self._connecting_robot = False
@@ -377,19 +378,33 @@ class MainWindow(TrajectoryIntegration, ImpedanceIntegration, QMainWindow):
     def get_gripper_feedback(self):
         return None if self.gripper is None else self.gripper.get_feedback()
 
-    def can_zero_ft_sensor(self):
+    def zero_ft_block_reason(self):
         """刷新按钮和点击时均取最新反馈，避免使用运动开始前的静止状态。"""
+        if self._connecting_robot:
+            return '正在连接机器人'
+        if self.control_source == 'impedance_cleanup':
+            return '机械臂已停止，等待阻抗进程退出和 UDP 通信收尾'
+        if self.control_source == 'rtde_restore':
+            return '正在恢复普通 RTDE'
         state = self.get_robot_snapshot()
-        if self._connecting_robot or self._idle_reason(state) or self.servo_trajectory_busy():
-            return False
-        return (state.robot_mode == ROBOT_MODE_RUNNING and state.safety_mode in (1, 2)
-                and max(map(abs, state.qd_actual)) <= STATIONARY_MAX_QD_RAD_S
-                and self.rtde_controller.ordinary_program_running)
+        reason = self._idle_reason(state)
+        if reason:
+            return reason
+        if self.servo_trajectory_busy():
+            return '轨迹控制尚未退出'
+        if state.robot_mode != ROBOT_MODE_RUNNING or state.safety_mode not in (1, 2):
+            return '机器人当前不可运行'
+        if not all(abs(qd) <= STATIONARY_MAX_QD_RAD_S for qd in state.qd_actual):
+            return '机械臂尚未停稳'
+        if not self.rtde_controller.ordinary_program_running:
+            return '普通 RTDE 脚本未运行，请查看消息区的恢复结果'
+        return ''
 
     def on_zero_ft_sensor(self):
         try:
-            if not self.can_zero_ft_sensor():
-                self.append_message('未置零：请确认普通 RTDE 就绪、控制空闲且机械臂已停稳')
+            reason = self.zero_ft_block_reason()
+            if reason:
+                self.append_message('未置零：' + reason)
                 return
             self.rtde_controller.zero_ft_sensor()
         except (RuntimeError, OSError, RTDEException) as exc:
@@ -481,7 +496,9 @@ class MainWindow(TrajectoryIntegration, ImpedanceIntegration, QMainWindow):
         self.update_torque_subscription()
         self.update_buttons()
         mode = f'机器人模式 {state.robot_mode}' if state else '无实时状态'
-        if self.control_source == 'rtde_restore':
+        if self.control_source == 'impedance_cleanup':
+            ready = '阻抗进程收尾中'
+        elif self.control_source == 'rtde_restore':
             ready = '普通 RTDE 恢复中'
         elif self.rtde_controller is None:
             ready = 'RTDE 未就绪'
@@ -504,7 +521,9 @@ class MainWindow(TrajectoryIntegration, ImpedanceIntegration, QMainWindow):
         ready = connected and self.robot_ready
         rtde_ready = ready and self.rtde_controller is not None
         idle = self.control_source == 'idle' and not self.impedance_busy()
-        self.pushButton_ZeroFT.setEnabled(self.can_zero_ft_sensor())
+        zero_reason = self.zero_ft_block_reason()
+        self.pushButton_ZeroFT.setEnabled(not zero_reason)
+        self.pushButton_ZeroFT.setToolTip(zero_reason or self._zero_ft_tip)
         gripper_ready = self.can_move_gripper()
         self.pushButton_ClampClose.setEnabled(gripper_ready)
         self.pushButton_ClampOpen.setEnabled(gripper_ready)
@@ -771,7 +790,7 @@ class MainWindow(TrajectoryIntegration, ImpedanceIntegration, QMainWindow):
 
     def _publish_udp_auxiliary(self):
         """阻抗反馈由后端直达通信进程；界面只补充夹爪，不中转阻抗样本。"""
-        ordinary = self._udp_samples_enabled and self.control_source != 'impedance'
+        ordinary = self._udp_samples_enabled and self.control_source not in ('impedance', 'impedance_cleanup')
         raw_reader = self.torque_client if ordinary else None
         standard = None if raw_reader is None else raw_reader.get_snapshot()
         controller = self.rtde_controller if ordinary else None
